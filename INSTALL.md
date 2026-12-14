@@ -2,7 +2,7 @@
 
 1. Exit Just Cause 2.
 2. Copy the ASI and INI next to JustCause2.exe. Use a Win32 ASI loader that calls `InitializeASI`.
-3. Start the game and check `JC2FallingControl.log` for the initialization line.
+3. Start the game.
 
 Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and INI to uninstall.
 
@@ -11,7 +11,7 @@ Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and INI to uninstall
 - `SpeedBasedEntry=1` uses downward speed for jumps, falls, parachute cuts, and ladder drops. Set `0` for stock entry.
 - `EntrySpeed=16` sets the threshold in metres per second.
 - `FreefallCamera=1` enables full horizontal orbit, smooths automatic heading changes, and removes automatic pitch and recentering. Set `0` for the stock camera.
-- `Logging=1` records entry decisions and camera activation. Each launch starts a new log.
+- `Logging=0` is the default. Set `1` to record entry decisions and camera turns in `JC2FallingControl.log`. Each launch with logging enabled starts a new log.
 
 Restart the game after editing the INI.
 

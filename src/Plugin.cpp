@@ -40,7 +40,7 @@ using ReadVelocity = Velocity*(__thiscall*)(const void*, Velocity*);
 using ReadState = const unsigned*(__thiscall*)(const void*, unsigned);
 
 BYTE* image;
-bool logging = true;
+bool logging;
 float entrySpeed = kDefaultEntrySpeed;
 wchar_t logPath[MAX_PATH];
 LONG initialized;
@@ -102,23 +102,30 @@ const BYTE* ConditionPlayer(const void* context)
     return owner && Field<const BYTE*>(context, 0x10) == owner ? owner : nullptr;
 }
 
-bool ReadyForSkydive(const BYTE* owner, const char* route)
+enum class EntryRoute { Fall, Jump, ParachuteCut, LadderDrop, Count };
+
+bool ReadyForSkydive(const BYTE* owner, EntryRoute route)
 {
     const float speed = DownwardSpeed(owner);
     const bool ready = speed >= entrySpeed;
     if (logging)
     {
-        static thread_local DWORD lastTrace;
-        static thread_local const char* lastRoute;
-        static thread_local bool wasReady;
+        struct EntryTrace
+        {
+            DWORD time;
+            bool ready;
+        };
+        constexpr const char* names[] = {"Fall", "Jump", "Parachute cut", "Ladder drop"};
+        static_assert(ARRAYSIZE(names) == static_cast<size_t>(EntryRoute::Count));
+        static thread_local EntryTrace traces[ARRAYSIZE(names)]{};
+        const auto index = static_cast<size_t>(route);
+        auto& trace = traces[index];
         const DWORD now = GetTickCount();
-        if (!lastTrace || now - lastTrace > 750 || ready != wasReady || std::strcmp(route, lastRoute) != 0)
+        if (!trace.time || now - trace.time > 750 || ready != trace.ready)
         {
             Log("%s: %s at %.2f m/s downward (threshold %.2f).\n",
-                route, ready ? "skydive" : "upright", speed, entrySpeed);
-            lastTrace = now;
-            lastRoute = route;
-            wasReady = ready;
+                names[index], ready ? "skydive" : "upright", speed, entrySpeed);
+            trace = {now, ready};
         }
     }
     return ready;
@@ -136,7 +143,7 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
     {
         const auto* owner = ConditionPlayer(context);
         if (owner)
-            return !ReadyForSkydive(owner, "Ladder drop");
+            return !ReadyForSkydive(owner, EntryRoute::LadderDrop);
     }
 
     const bool entryFan = distance == 30.0f && originY == 1.5f &&
@@ -150,7 +157,7 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
     if (!owner)
         return CheckNative(kCheckRayFan, condition, context);
 
-    return forwardFan || ReadyForSkydive(owner, originZ == 0.0f ? "Fall" : "Jump");
+    return forwardFan || ReadyForSkydive(owner, originZ == 0.0f ? EntryRoute::Fall : EntryRoute::Jump);
 }
 
 bool __fastcall CheckForwardFan(const void* condition, void*, const void* context)
@@ -164,9 +171,9 @@ bool __fastcall CheckForwardFan(const void* condition, void*, const void* contex
         {
             const bool inverted = Field<BYTE>(condition, 0x0C) != 0;
             if (distance == 30.0f && inverted)
-                return !ReadyForSkydive(owner, "Parachute cut");
+                return !ReadyForSkydive(owner, EntryRoute::ParachuteCut);
             if (distance == 60.0f)
-                return inverted && ReadyForSkydive(owner, "Parachute cut");
+                return inverted && ReadyForSkydive(owner, EntryRoute::ParachuteCut);
         }
     }
     return CheckNative(kCheckForwardFan, condition, context);
@@ -180,7 +187,7 @@ bool __fastcall CheckRay(const void* condition, void*, const void* context)
     {
         const auto* owner = ConditionPlayer(context);
         if (owner)
-            return ReadyForSkydive(owner, "Ladder drop");
+            return ReadyForSkydive(owner, EntryRoute::LadderDrop);
     }
     return CheckNative(kCheckRay, condition, context);
 }
@@ -397,7 +404,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     std::wmemcpy(logPath, iniPath, directoryLength);
     std::wmemcpy(logPath + directoryLength, logName, ARRAYSIZE(logName));
     std::wmemcpy(iniPath + directoryLength, configName, ARRAYSIZE(configName));
-    logging = GetPrivateProfileIntW(L"Falling", L"Logging", 1, iniPath) != 0;
+    logging = GetPrivateProfileIntW(L"Falling", L"Logging", 0, iniPath) != 0;
     if (logging)
         DeleteFileW(logPath);
 
