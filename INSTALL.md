@@ -1,7 +1,7 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Copy the ASI and INI next to JustCause2.exe. Use a Win32 ASI loader that calls `InitializeASI`.
+2. Install the ZIP in Vortex or copy the ASI and INI beside `JustCause2.exe`. For manual installation, you can skip the `fomod` folder. Use a Win32 ASI loader that calls `InitializeASI`.
 3. Start the game.
 
 Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and INI to uninstall.

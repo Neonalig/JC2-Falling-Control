@@ -14,3 +14,4 @@ target_compile_definitions(JC2FallingControl PRIVATE
 set_target_properties(JC2FallingControl PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2FallingControl LIBRARY DESTINATION .)
 install(FILES JC2FallingControl.ini INSTALL.md DESTINATION .)
+install(FILES LICENSE DESTINATION . RENAME JC2FallingControl-License.txt)

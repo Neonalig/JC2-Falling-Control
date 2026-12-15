@@ -1,8 +1,14 @@
 # JC2 Falling Control
 
+![Falling Control](artwork/cover.png)
+
 Uses a configurable downward speed for skydive entry from jumps, falls, parachute cuts, and ladder drops. Frees horizontal orbit, smooths automatic heading changes, and removes automatic dive and brake pitch.
 
 See [installation and test steps](INSTALL.md).
+
+- [Find Just Cause 2 mods on Nexus Mods](https://www.nexusmods.com/games/justcause2/mods)
+- [Download Vortex](https://www.nexusmods.com/site/mods/1)
+- [MIT license](LICENSE)
 
 ## Research
 
@@ -18,5 +24,5 @@ Archive names were resolved with [Gibbed's JC2 file lists](https://github.com/gi
 ```powershell
 cmake -S . -B build/release -A Win32
 cmake --build build/release --config Release
-cmake --install build/release --config Release --prefix releases/1.0.0
+cmake --install build/release --config Release --prefix build/stage
 ```
