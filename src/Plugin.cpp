@@ -1,6 +1,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -21,6 +22,9 @@ constexpr DWORD kCheckSeaLevel = 0x19A1E0;
 constexpr DWORD kCheckForwardFan = 0x399600;
 constexpr DWORD kCheckRay = 0x3CAA40;
 constexpr DWORD kReadState = 0x3F5240;
+constexpr DWORD kSetState = 0x214D30;
+constexpr DWORD kStateSlot = 0xA560A8;
+constexpr DWORD kUprightFall = 0xD968B0;
 constexpr DWORD kCameraSlot = 0xAB8234;
 constexpr DWORD kRayFanSlot = 0xAB82D0;
 constexpr DWORD kSeaLevelSlot = 0xAB74F8;
@@ -38,9 +42,11 @@ using CheckCondition = bool(__thiscall*)(const void*, const void*);
 using UpdateCamera = void(__thiscall*)(void*, void*);
 using ReadVelocity = Velocity*(__thiscall*)(const void*, Velocity*);
 using ReadState = const unsigned*(__thiscall*)(const void*, unsigned);
+using SetState = void(__thiscall*)(void*, const unsigned*);
 
 BYTE* image;
 bool logging;
+std::atomic<bool> speedEntryInstalled{};
 float entrySpeed = kDefaultEntrySpeed;
 wchar_t logPath[MAX_PATH];
 LONG initialized;
@@ -99,15 +105,13 @@ float DownwardSpeed(const BYTE* owner)
 const BYTE* ConditionPlayer(const void* context)
 {
     const auto* owner = LocalPlayer();
-    return owner && Field<const BYTE*>(context, 0x10) == owner ? owner : nullptr;
+    return owner && context && Field<const BYTE*>(context, 0x10) == owner ? owner : nullptr;
 }
 
-enum class EntryRoute { Fall, Jump, ParachuteCut, LadderDrop, Count };
+enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, WingsuitFold, Count };
 
-bool ReadyForSkydive(const BYTE* owner, EntryRoute route)
+void TraceEntry(float speed, EntryRoute route, bool ready)
 {
-    const float speed = DownwardSpeed(owner);
-    const bool ready = speed >= entrySpeed;
     if (logging)
     {
         struct EntryTrace
@@ -115,7 +119,8 @@ bool ReadyForSkydive(const BYTE* owner, EntryRoute route)
             DWORD time;
             bool ready;
         };
-        constexpr const char* names[] = {"Fall", "Jump", "Parachute cut", "Ladder drop"};
+        constexpr const char* names[] = {"Fall", "Jump", "Skydive clearance", "Parachute release",
+                                         "Ladder drop", "Wingsuit fold"};
         static_assert(ARRAYSIZE(names) == static_cast<size_t>(EntryRoute::Count));
         static thread_local EntryTrace traces[ARRAYSIZE(names)]{};
         const auto index = static_cast<size_t>(route);
@@ -128,6 +133,13 @@ bool ReadyForSkydive(const BYTE* owner, EntryRoute route)
             trace = {now, ready};
         }
     }
+}
+
+bool ReadyForSkydive(const BYTE* owner, EntryRoute route)
+{
+    const float speed = DownwardSpeed(owner);
+    const bool ready = std::isfinite(speed) && speed >= entrySpeed;
+    TraceEntry(speed, route, ready);
     return ready;
 }
 
@@ -143,7 +155,10 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
     {
         const auto* owner = ConditionPlayer(context);
         if (owner)
-            return !ReadyForSkydive(owner, EntryRoute::LadderDrop);
+        {
+            TraceEntry(DownwardSpeed(owner), EntryRoute::LadderDrop, false);
+            return true;
+        }
     }
 
     const bool entryFan = distance == 30.0f && originY == 1.5f &&
@@ -162,7 +177,7 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
 
 bool __fastcall CheckForwardFan(const void* condition, void*, const void* context)
 {
-    // The 30 m test leads to S_FALL. The two 60 m tests choose the skydive animation.
+    // Seed S_FALL on release. Its normal update owns the speed check and skydive transition.
     const float distance = Field<float>(condition, 0x08);
     if (Field<int>(condition, 0x10) == 10 && (distance == 30.0f || distance == 60.0f))
     {
@@ -171,9 +186,12 @@ bool __fastcall CheckForwardFan(const void* condition, void*, const void* contex
         {
             const bool inverted = Field<BYTE>(condition, 0x0C) != 0;
             if (distance == 30.0f && inverted)
-                return !ReadyForSkydive(owner, EntryRoute::ParachuteCut);
+            {
+                TraceEntry(DownwardSpeed(owner), EntryRoute::ParachuteRelease, false);
+                return true;
+            }
             if (distance == 60.0f)
-                return inverted && ReadyForSkydive(owner, EntryRoute::ParachuteCut);
+                return false;
         }
     }
     return CheckNative(kCheckForwardFan, condition, context);
@@ -185,9 +203,8 @@ bool __fastcall CheckRay(const void* condition, void*, const void* context)
         Field<float>(condition, 0x18) == 0.0f && Field<float>(condition, 0x1C) == 1.0f &&
         Field<BYTE>(condition, 0x24) == 0)
     {
-        const auto* owner = ConditionPlayer(context);
-        if (owner)
-            return ReadyForSkydive(owner, EntryRoute::LadderDrop);
+        if (ConditionPlayer(context))
+            return false;
     }
     return CheckNative(kCheckRay, condition, context);
 }
@@ -196,8 +213,8 @@ bool __fastcall CheckSeaLevel(const void* condition, void*, const void* context)
 {
     if (Field<float>(condition, 0x08) == 28.5f && Field<BYTE>(condition, 0x0C) != 0)
     {
-        if (ConditionPlayer(context))
-            return true;
+        if (const auto* owner = ConditionPlayer(context))
+            return ReadyForSkydive(owner, EntryRoute::Clearance);
     }
     return CheckNative(kCheckSeaLevel, condition, context);
 }
@@ -380,6 +397,39 @@ bool Install(bool speedBased, bool camera)
 }
 }
 
+extern "C" __declspec(dllexport) void __cdecl JC2ResumeUprightFall(const BYTE* owner)
+{
+    if (!speedEntryInstalled.load() || !owner || owner != LocalPlayer() || !Field<const void*>(owner, 0x48C))
+        return;
+
+    const unsigned state = *reinterpret_cast<ReadState>(image + kReadState)(owner, 0);
+    if (!state)
+        return;
+
+    constexpr DWORD controlledSkydive[] = {
+        0xD964DC, // S_SKYDIVE
+        0xD965A4, // S_JUMP_FALLING_TO_SKYDIVE
+        0xD965C8, // S_FALL_TO_SKYDIVE
+        0xD96DCC, // S_PARACHUTE_DETACH_TO_FREEFALL
+        0xD96FC4, // S_JUMP_TO_SKYDIVE
+    };
+    for (const DWORD candidate : controlledSkydive)
+    {
+        if (state != Field<unsigned>(image, candidate))
+            continue;
+
+        const float speed = DownwardSpeed(owner);
+        const auto setState = Field<SetState>(image, kStateSlot);
+        if (std::isfinite(speed) && speed < entrySpeed &&
+            setState == reinterpret_cast<SetState>(image + kSetState))
+        {
+            setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
+            TraceEntry(speed, EntryRoute::WingsuitFold, false);
+        }
+        return;
+    }
+}
+
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 {
     if (InterlockedExchange(&initialized, 1) != 0)
@@ -427,6 +477,9 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
 
     if (Install(speedBased, camera))
+    {
+        speedEntryInstalled.store(speedBased);
         Log("Falling Control " JC2_FALLING_VERSION " initialized. Speed-based entry %s at %.2f m/s. Freefall camera %s.\n",
             speedBased ? "on" : "off", entrySpeed, camera ? "on" : "off");
+    }
 }
