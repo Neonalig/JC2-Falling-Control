@@ -210,6 +210,20 @@ int main()
     JC2ResumeUprightFall(owner);
     Require(forcedState == 0, "Wingsuit fold preserves unrelated recovery states");
 
+    JC2ResumeReelFall(owner);
+    Require(!forcedState, "reel cancel preserves unrelated states");
+    for (DWORD slot : {0xD969CCu, 0xD96A9Cu, 0xD9670Cu, 0xD964DCu})
+    {
+        currentState = Field<unsigned>(image, slot) = slot == 0xD964DC ? 18 : slot;
+        forcedState = 0;
+        y = -16;
+        JC2ResumeReelFall(owner);
+        Require(!forcedState, "fast grapple drop stays native");
+        y = -1;
+        JC2ResumeReelFall(owner);
+        Require(forcedState == 12, "slow grapple drop starts upright");
+    }
+
     BYTE camera[0x84]{};
     Basis frame[2]{};
     for (auto& basis : frame)
@@ -260,6 +274,11 @@ int main()
     logging = false;
     Jump(kCheckRay, reinterpret_cast<void*>(&GroundRay));
     const auto heavy = Field<CheckCondition>(image, kFallDamageSlot);
+    currentState = Field<unsigned>(image, 0xD9670C);
+    y = -1;
+    Require(!heavy(condition, context), "short grapple drop lands normally");
+    y = -17;
+    Require(heavy(condition, context), "fast grapple drop keeps damage");
     currentState = 12;
     y = -15.9f;
     Require(!heavy(condition, context), "upright fall ignores the heavy landing timer");

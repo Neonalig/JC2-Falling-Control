@@ -24,4 +24,5 @@ Check health and landing animations on drops just below and above the threshold.
 2. During a long fall, pan through a full turn with the mouse or right stick. Look toward the horizon and the ground. Alternate dive and slow-down inputs and check for camera snaps.
 3. Cut the parachute and check for a feet-first fall followed by skydive on a long drop. Repeat near the ground and after geometry snags the canopy. Try a ladder drop and grapple out of freefall.
 4. With a Wingsuit build that supports Falling Control, brake until the wingsuit folds in midair. Check for an upright fall at low downward speed and try opening the parachute in a separate pass.
-5. For a side-by-side comparison, set `SpeedBasedEntry=0` and `FreefallCamera=0`, then restart. Save the log before restarting if a test fails.
+5. With Independent Tether 2.0.21 or newer, cancel a roof grapple. Check the upright drop and landing, then repeat over a long drop.
+6. For a side-by-side comparison, set `SpeedBasedEntry=0` and `FreefallCamera=0`, then restart. Save the log before restarting if a test fails.

@@ -113,7 +113,7 @@ const BYTE* ConditionPlayer(const void* context)
     return owner && context && Field<const BYTE*>(context, 0x10) == owner ? owner : nullptr;
 }
 
-enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, WingsuitFold, UprightLanding, Ground, Count };
+enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, WingsuitFold, ReelCancel, UprightLanding, Ground, Count };
 
 void TraceEntry(float speed, EntryRoute route, bool ready)
 {
@@ -125,7 +125,7 @@ void TraceEntry(float speed, EntryRoute route, bool ready)
             bool ready;
         };
         constexpr const char* names[] = {"Fall", "Jump", "Skydive clearance", "Parachute release",
-                                         "Ladder drop", "Wingsuit fold", "Heavy landing suppressed", "Ground within 3 m"};
+                                         "Ladder drop", "Wingsuit fold", "Reel cancel", "Heavy landing suppressed", "Ground within 3 m"};
         static_assert(ARRAYSIZE(names) == static_cast<size_t>(EntryRoute::Count));
         static thread_local EntryTrace traces[ARRAYSIZE(names)]{};
         const auto index = static_cast<size_t>(route);
@@ -169,6 +169,13 @@ bool ReadyForSkydive(const BYTE* owner, const void* context, EntryRoute route)
     return ready;
 }
 
+bool IsGrappleDrop(unsigned state)
+{
+    return state == Field<unsigned>(image, 0xD969CC) || // S_REELED_IN_RELEASE_DROP
+           state == Field<unsigned>(image, 0xD96A9C) || // S_HANG_TO_FALL
+           state == Field<unsigned>(image, 0xD9670C);   // S_REELED_RELEASE_TO_FALL
+}
+
 bool __fastcall CheckFallDamage(const void* condition, void*, const void* context)
 {
     if (!CheckNative(kCheckFallDamage, condition, context))
@@ -178,9 +185,9 @@ bool __fastcall CheckFallDamage(const void* condition, void*, const void* contex
     if (!owner)
         return true;
 
-    // The heavy landing timer counts S_FALL and S_JUMP_TO_FALL_TRANSITION.
     const unsigned state = *reinterpret_cast<ReadState>(image + kReadState)(owner, 0);
-    if (!state || (state != Field<unsigned>(image, kUprightFall) && state != Field<unsigned>(image, kJumpToFall)))
+    if (!state || (state != Field<unsigned>(image, kUprightFall) && state != Field<unsigned>(image, kJumpToFall) &&
+                   !IsGrappleDrop(state)))
         return true;
 
     const float speed = DownwardSpeed(owner);
@@ -446,7 +453,7 @@ bool Install(bool speedBased, bool camera)
 }
 }
 
-extern "C" __declspec(dllexport) void __cdecl JC2ResumeUprightFall(const BYTE* owner)
+static void ResumeUprightFall(const BYTE* owner, EntryRoute route)
 {
     if (!speedEntryInstalled.load() || !owner || owner != LocalPlayer() || !Field<const void*>(owner, 0x48C))
         return;
@@ -462,21 +469,30 @@ extern "C" __declspec(dllexport) void __cdecl JC2ResumeUprightFall(const BYTE* o
         0xD96DCC, // S_PARACHUTE_DETACH_TO_FREEFALL
         0xD96FC4, // S_JUMP_TO_SKYDIVE
     };
+    bool eligible = route == EntryRoute::ReelCancel && IsGrappleDrop(state);
     for (const DWORD candidate : controlledSkydive)
-    {
-        if (state != Field<unsigned>(image, candidate))
-            continue;
-
-        const float speed = DownwardSpeed(owner);
-        const auto setState = Field<SetState>(image, kStateSlot);
-        if (std::isfinite(speed) && speed < entrySpeed &&
-            setState == reinterpret_cast<SetState>(image + kSetState))
-        {
-            setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
-            TraceEntry(speed, EntryRoute::WingsuitFold, false);
-        }
+        eligible |= state == Field<unsigned>(image, candidate);
+    if (!eligible)
         return;
+
+    const float speed = DownwardSpeed(owner);
+    const auto setState = Field<SetState>(image, kStateSlot);
+    if (std::isfinite(speed) && speed < entrySpeed &&
+        setState == reinterpret_cast<SetState>(image + kSetState))
+    {
+        setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
+        TraceEntry(speed, route, false);
     }
+}
+
+extern "C" __declspec(dllexport) void __cdecl JC2ResumeUprightFall(const BYTE* owner)
+{
+    ResumeUprightFall(owner, EntryRoute::WingsuitFold);
+}
+
+extern "C" __declspec(dllexport) void __cdecl JC2ResumeReelFall(const BYTE* owner)
+{
+    ResumeUprightFall(owner, EntryRoute::ReelCancel);
 }
 
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()
