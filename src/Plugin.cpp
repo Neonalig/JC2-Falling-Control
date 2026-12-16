@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "JC2Logging.h"
 
 #include <algorithm>
 #include <atomic>
@@ -59,7 +60,7 @@ float entrySpeed = kDefaultEntrySpeed;
 bool groundGrace;
 bool cameraEnabled;
 DWORD minimumTime = 1000;
-float impactTime = 4.5f;
+float impactTime = 1.0f;
 float minimumDrop = 4.0f;
 wchar_t logPath[MAX_PATH];
 LONG initialized;
@@ -674,7 +675,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     std::wmemcpy(logPath, iniPath, directoryLength);
     std::wmemcpy(logPath + directoryLength, logName, ARRAYSIZE(logName));
     std::wmemcpy(iniPath + directoryLength, configName, ARRAYSIZE(configName));
-    logging = GetPrivateProfileIntW(L"Falling", L"Logging", 0, iniPath) != 0;
+    logging = jc2::logging::Enabled(iniPath, L"Falling");
     if (logging)
         DeleteFileW(logPath);
 
@@ -698,7 +699,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (end != value && !*end && std::isfinite(distance) && distance >= 0 && distance <= 100)
         minimumDrop = distance;
 
-    GetPrivateProfileStringW(L"Falling", L"ImpactTime", L"4.5", value, ARRAYSIZE(value), iniPath);
+    GetPrivateProfileStringW(L"Falling", L"ImpactTime", L"1", value, ARRAYSIZE(value), iniPath);
     const float seconds = std::wcstof(value, &end);
     if (end != value && !*end && std::isfinite(seconds) && seconds >= 0 && seconds <= 10)
         impactTime = seconds;

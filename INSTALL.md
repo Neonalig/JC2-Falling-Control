@@ -11,7 +11,7 @@ Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and INI to uninstall
 - `SpeedBasedEntry=1` uses downward speed for skydive entry. Set `0` for stock entry.
 - `EntrySpeed=10` sets the threshold in metres per second.
 - `MinimumTimeMs=1000` sets the minimum upright time before checking speed (0-5000 ms).
-- `ImpactTime=4.5` requires more than 4.5 seconds of predicted fall time before impact. Use 1 to include JC3's fast fall range. Set 0 to disable prediction (0-10 seconds).
+- `ImpactTime=1` includes JC3's fast fall range. Use 4.5 for high drops only or 0 to disable prediction (0-10 seconds).
 - `MinimumDrop=4` sets the minimum vertical drop from the peak of the current fall (0-100 metres). Set either minimum to 0 to disable that check.
 - `GroundGrace=1` keeps Rico upright within 3 metres of ground until 4 m/s above the threshold. Set `0` to disable this extra margin. Landing damage uses at least 16 m/s regardless of entry speed.
 - `FreefallCamera=1` enables full horizontal orbit, smooths automatic heading changes, and removes automatic pitch and recentering. Set `0` for the stock camera.
@@ -21,7 +21,7 @@ Restart the game after editing the INI.
 
 ## Test
 
-Check health and landing animations on drops just below and above the threshold. Short drops should land normally. Fast impacts can still cause damage while upright. Repeat from a high aircraft over land and water. At 10 m/s the default prediction needs about 258 metres of clearance. Faster falls need more room.
+Preview builds always log. Check health and landing animations on drops just below and above the threshold. Short drops should land normally. Fast impacts can still cause damage while upright. Repeat from a high aircraft over land and water. At 10 m/s the default prediction needs 20.5 metres of clearance. Faster falls need more room.
 
 1. Walk off two ledges with different drops. Short drops should stay upright. On a long drop, check that Rico enters freefall after gaining downward speed. Repeat with a running jump, over water, and after jumping out of a vehicle in the air.
 2. During a long fall, pan through a full turn with the mouse or right stick. Look toward the horizon and the ground. Alternate dive and slow-down inputs and check for camera snaps.

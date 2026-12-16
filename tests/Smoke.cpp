@@ -152,7 +152,9 @@ int main()
     VirtualQuery(image + kCameraSlot, &region, sizeof(region));
     Require(region.Protect == PAGE_READONLY, "restore protection on shared camera and ray page");
 
-    Require(entrySpeed == 10 && minimumTime == 1000 && impactTime == 4.5f, "JC3 entry defaults");
+    Require(entrySpeed == 10 && minimumTime == 1000 && impactTime == 1.0f, "entry defaults");
+    Require(ImpactClearance(10) == 20.5f && ImpactClearance(21) == 31.5f, "include ordinary roof drops");
+    impactTime = 4.5f;
     Require(ImpactClearance(10) == 257.625f, "project downward movement for 4.5 seconds");
     Jump(kCheckRay, reinterpret_cast<void*>(&ProjectGround));
     Jump(kCheckSeaLevel, reinterpret_cast<void*>(&ProjectWater));
