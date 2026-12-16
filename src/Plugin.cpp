@@ -25,6 +25,10 @@ constexpr DWORD kReadState = 0x3F5240;
 constexpr DWORD kSetState = 0x214D30;
 constexpr DWORD kStateSlot = 0xA560A8;
 constexpr DWORD kUprightFall = 0xD968B0;
+constexpr DWORD kJumpToFall = 0xD97030;
+constexpr DWORD kFallDamageSlot = 0xAB7330;
+constexpr DWORD kCheckFallDamage = 0x3F84C0;
+constexpr float kSpeedMargin = 4.0f;
 constexpr DWORD kCameraSlot = 0xAB8234;
 constexpr DWORD kRayFanSlot = 0xAB82D0;
 constexpr DWORD kSeaLevelSlot = 0xAB74F8;
@@ -48,6 +52,7 @@ BYTE* image;
 bool logging;
 std::atomic<bool> speedEntryInstalled{};
 float entrySpeed = kDefaultEntrySpeed;
+bool groundGrace;
 wchar_t logPath[MAX_PATH];
 LONG initialized;
 
@@ -108,7 +113,7 @@ const BYTE* ConditionPlayer(const void* context)
     return owner && context && Field<const BYTE*>(context, 0x10) == owner ? owner : nullptr;
 }
 
-enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, WingsuitFold, Count };
+enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, WingsuitFold, UprightLanding, Ground, Count };
 
 void TraceEntry(float speed, EntryRoute route, bool ready)
 {
@@ -120,7 +125,7 @@ void TraceEntry(float speed, EntryRoute route, bool ready)
             bool ready;
         };
         constexpr const char* names[] = {"Fall", "Jump", "Skydive clearance", "Parachute release",
-                                         "Ladder drop", "Wingsuit fold"};
+                                         "Ladder drop", "Wingsuit fold", "Heavy landing suppressed", "Ground within 3 m"};
         static_assert(ARRAYSIZE(names) == static_cast<size_t>(EntryRoute::Count));
         static thread_local EntryTrace traces[ARRAYSIZE(names)]{};
         const auto index = static_cast<size_t>(route);
@@ -135,12 +140,55 @@ void TraceEntry(float speed, EntryRoute route, bool ready)
     }
 }
 
-bool ReadyForSkydive(const BYTE* owner, EntryRoute route)
+bool NearGround(const void* context)
+{
+    // The native ray condition takes a world direction and an offset from Rico's feet.
+    struct Ray
+    {
+        DWORD header[2];
+        Velocity direction;
+        Velocity offset;
+        float distance;
+        BYTE onHit, rotateOffset, rotateDirection;
+    };
+    const Ray ray = {{}, {0, -1, 0}, {0, 0.5f, 0}, 3.5f, 1, 0, 0};
+    return CheckNative(kCheckRay, &ray, context);
+}
+
+bool GroundGrace(float speed, const void* context)
+{
+    return groundGrace && speed >= entrySpeed && speed < entrySpeed + kSpeedMargin && NearGround(context);
+}
+
+bool ReadyForSkydive(const BYTE* owner, const void* context, EntryRoute route)
 {
     const float speed = DownwardSpeed(owner);
-    const bool ready = std::isfinite(speed) && speed >= entrySpeed;
-    TraceEntry(speed, route, ready);
+    const bool grace = GroundGrace(speed, context);
+    const bool ready = std::isfinite(speed) && speed >= entrySpeed && !grace;
+    TraceEntry(speed, grace ? EntryRoute::Ground : route, ready);
     return ready;
+}
+
+bool __fastcall CheckFallDamage(const void* condition, void*, const void* context)
+{
+    if (!CheckNative(kCheckFallDamage, condition, context))
+        return false;
+
+    const auto* owner = ConditionPlayer(context);
+    if (!owner)
+        return true;
+
+    // The heavy landing timer counts S_FALL and S_JUMP_TO_FALL_TRANSITION.
+    const unsigned state = *reinterpret_cast<ReadState>(image + kReadState)(owner, 0);
+    if (!state || (state != Field<unsigned>(image, kUprightFall) && state != Field<unsigned>(image, kJumpToFall)))
+        return true;
+
+    const float speed = DownwardSpeed(owner);
+    if (!std::isfinite(speed) || (speed >= entrySpeed && !GroundGrace(speed, context)))
+        return true;
+
+    TraceEntry(speed, EntryRoute::UprightLanding, false);
+    return false;
 }
 
 bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
@@ -172,7 +220,7 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
     if (!owner)
         return CheckNative(kCheckRayFan, condition, context);
 
-    return forwardFan || ReadyForSkydive(owner, originZ == 0.0f ? EntryRoute::Fall : EntryRoute::Jump);
+    return forwardFan || ReadyForSkydive(owner, context, originZ == 0.0f ? EntryRoute::Fall : EntryRoute::Jump);
 }
 
 bool __fastcall CheckForwardFan(const void* condition, void*, const void* context)
@@ -214,7 +262,7 @@ bool __fastcall CheckSeaLevel(const void* condition, void*, const void* context)
     if (Field<float>(condition, 0x08) == 28.5f && Field<BYTE>(condition, 0x0C) != 0)
     {
         if (const auto* owner = ConditionPlayer(context))
-            return ReadyForSkydive(owner, EntryRoute::Clearance);
+            return ReadyForSkydive(owner, context, EntryRoute::Clearance);
     }
     return CheckNative(kCheckSeaLevel, condition, context);
 }
@@ -355,6 +403,7 @@ bool Install(bool speedBased, bool camera)
         {kSeaLevelSlot, kCheckSeaLevel, reinterpret_cast<void*>(&CheckSeaLevel), speedBased},
         {kForwardFanSlot, kCheckForwardFan, reinterpret_cast<void*>(&CheckForwardFan), speedBased},
         {kRaySlot, kCheckRay, reinterpret_cast<void*>(&CheckRay), speedBased},
+        {kFallDamageSlot, kCheckFallDamage, reinterpret_cast<void*>(&CheckFallDamage), speedBased},
     };
 
     for (const auto& hook : hooks)
@@ -459,6 +508,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         DeleteFileW(logPath);
 
     const bool speedBased = GetPrivateProfileIntW(L"Falling", L"SpeedBasedEntry", 1, iniPath) != 0;
+    groundGrace = GetPrivateProfileIntW(L"Falling", L"GroundGrace", 1, iniPath) != 0;
     const bool camera = GetPrivateProfileIntW(L"Falling", L"FreefallCamera", 1, iniPath) != 0;
     wchar_t value[32];
     GetPrivateProfileStringW(L"Falling", L"EntrySpeed", L"16", value, ARRAYSIZE(value), iniPath);

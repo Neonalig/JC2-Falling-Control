@@ -1,0 +1,288 @@
+#include <initializer_list>
+#include "../src/Plugin.cpp"
+
+namespace
+{
+BYTE owner[0x490];
+BYTE other[0x200];
+BYTE manager[0x3600];
+BYTE player[0x50];
+BYTE context[0x20];
+float y;
+int nativeCalls;
+unsigned currentState;
+unsigned forcedState;
+
+void Require(bool pass, const char* message);
+
+bool hit;
+bool __fastcall GroundRay(const void* ray, void*, const void* source)
+{
+    Require(source == context && Field<float>(ray, 0xC) == -1.0f &&
+            Field<float>(ray, 0x18) == 0.5f && Field<float>(ray, 0x20) == 3.5f &&
+            Field<BYTE>(ray, 0x24) == 1, "cast down from above feet");
+    return hit;
+}
+
+bool __fastcall Heavy(const void*, void*, const void*) { return true; }
+
+const unsigned* __fastcall NativeReadState(const void* character, void*, unsigned layer)
+{
+    Require(character == owner && layer == 0, "read local movement state");
+    return &currentState;
+}
+
+void __fastcall NativeSetState(void* character, void*, const unsigned* state)
+{
+    Require(character == owner + 0xF0, "set local movement state");
+    forcedState = *state;
+}
+
+bool __fastcall NativeCondition(const void*, void*, const void*)
+{
+    ++nativeCalls;
+    return false;
+}
+
+Velocity* __fastcall NativeVelocity(const void* physics, void*, Velocity* velocity)
+{
+    if (physics != owner + 0xF0)
+        std::abort();
+    *velocity = {42.0f, y, 0.0f};
+    return velocity;
+}
+
+void __fastcall NativeCamera(void* camera, void*, void*)
+{
+    for (DWORD offset : {0x18u, 0x1Cu, 0x2Cu, 0x3Cu, 0x40u, 0x54u, 0x64u})
+        if (Field<float>(camera, offset) != 0.0f)
+            std::abort();
+
+    if (Field<float>(camera, 0x10) != -1.48f || Field<float>(camera, 0x14) != 1.48f)
+        std::abort();
+    ++nativeCalls;
+}
+
+void Jump(DWORD address, void* target)
+{
+    BYTE code[] = {0xB8, 0, 0, 0, 0, 0xFF, 0xE0};
+    std::memcpy(code + 1, &target, sizeof(target));
+    std::memcpy(image + address, code, sizeof(code));
+    FlushInstructionCache(GetCurrentProcess(), image + address, sizeof(code));
+}
+
+void Require(bool pass, const char* message)
+{
+    if (!pass)
+    {
+        std::fprintf(stderr, "Failed: %s\n", message);
+        std::exit(1);
+    }
+}
+}
+
+int main()
+{
+    logging = false;
+    image = static_cast<BYTE*>(VirtualAlloc(nullptr, kImageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    Require(image != nullptr, "allocate synthetic image");
+    DWORD old;
+    for (DWORD address : {kUpdateCamera, kCheckRayFan, kCheckSeaLevel, kReadVelocity, kCheckForwardFan, kCheckRay,
+                          kReadState, kSetState, kCheckFallDamage})
+        Require(VirtualProtect(image + address, 16, PAGE_EXECUTE_READWRITE, &old) != FALSE, "authorize stubs");
+
+    Jump(kUpdateCamera, reinterpret_cast<void*>(&NativeCamera));
+    Jump(kCheckRayFan, reinterpret_cast<void*>(&NativeCondition));
+    Jump(kCheckSeaLevel, reinterpret_cast<void*>(&NativeCondition));
+    Jump(kReadVelocity, reinterpret_cast<void*>(&NativeVelocity));
+    Jump(kCheckForwardFan, reinterpret_cast<void*>(&NativeCondition));
+    Jump(kCheckRay, reinterpret_cast<void*>(&NativeCondition));
+    Jump(kCheckFallDamage, reinterpret_cast<void*>(&Heavy));
+    Field<BYTE*>(image, kFallDamageSlot) = image + kCheckFallDamage;
+    Jump(kReadState, reinterpret_cast<void*>(&NativeReadState));
+    Jump(kSetState, reinterpret_cast<void*>(&NativeSetState));
+    Field<BYTE*>(image, kCameraSlot) = image + kUpdateCamera;
+    Field<BYTE*>(image, kRayFanSlot) = image + kCheckRayFan;
+    Field<BYTE*>(image, kSeaLevelSlot) = image + kCheckSeaLevel;
+    Field<BYTE*>(image, kForwardFanSlot) = image + kCheckForwardFan;
+    Field<BYTE*>(image, kRaySlot) = image + kCheckRay;
+    Field<BYTE*>(image, kStateSlot) = image + kSetState;
+    Field<BYTE*>(image, kPlayerManager) = manager;
+    Field<BYTE*>(manager, 0x3570) = player;
+    Field<BYTE*>(player, 0x48) = owner;
+    Field<BYTE*>(owner, 0) = image + kPlayerVtable;
+    Field<float>(owner, 0xE8) = 100.0f;
+    Field<BYTE*>(context, 0x10) = owner;
+
+    Require(Install(false, false) && Field<BYTE*>(image, kRayFanSlot) == image + kCheckRayFan,
+            "disabled settings leave original slot");
+    Require(VirtualProtect(image + kSeaLevelSlot, sizeof(void*), PAGE_READONLY, &old) != FALSE,
+            "protect sea slot");
+    Require(VirtualProtect(image + kRayFanSlot, sizeof(void*), PAGE_READONLY, &old) != FALSE,
+            "protect camera and ray slots");
+    Require(Install(true, true), "install hooks");
+    MEMORY_BASIC_INFORMATION region{};
+    VirtualQuery(image + kCameraSlot, &region, sizeof(region));
+    Require(region.Protect == PAGE_READONLY, "restore protection on shared camera and ray page");
+
+    const auto ray = Field<CheckCondition>(image, kRayFanSlot);
+    const auto sea = Field<CheckCondition>(image, kSeaLevelSlot);
+    const auto chute = Field<CheckCondition>(image, kForwardFanSlot);
+    const auto ladder = Field<CheckCondition>(image, kRaySlot);
+    BYTE condition[0x30]{};
+    Field<float>(condition, 0x18) = 30.0f;
+    Field<float>(condition, 0x20) = 1.5f;
+    Field<int>(condition, 0x2C) = 5;
+    y = 20.0f;
+    Require(!ray(condition, context), "rising at speed keeps upright");
+    y = -15.99f;
+    Require(!ray(condition, context), "fall just below threshold keeps upright");
+    y = -16.0f;
+    Require(ray(condition, context), "fall at threshold enters");
+    Field<float>(condition, 0x24) = -0.5f;
+    Require(ray(condition, context), "jump uses the same threshold");
+    Field<BYTE*>(context, 0x10) = other;
+    Require(!ray(condition, context) && nativeCalls == 1, "non-player uses stock clearance");
+    Field<BYTE*>(context, 0x10) = owner;
+    Field<float>(condition, 0x18) = 3.5f;
+    Field<float>(condition, 0x20) = 1.0f;
+    Field<float>(condition, 0x24) = 0.0f;
+    Require(ray(condition, context), "skip forward clearance");
+    Field<float>(condition, 0x18) = 1.2f;
+    Require(!ray(condition, context) && nativeCalls == 2, "unrelated raycast stays native");
+    Field<float>(condition, 8) = 28.5f;
+    Field<BYTE>(condition, 0xC) = 1;
+    y = -15.99f;
+    Require(!sea(condition, context), "shared skydive clearance holds below threshold");
+    y = -16.0f;
+    Require(sea(condition, context), "shared skydive clearance opens at threshold");
+    Field<float>(condition, 8) = 1.0f;
+    Require(!sea(condition, context) && nativeCalls == 3, "unrelated water check stays native");
+
+    BYTE chuteCondition[0x14]{};
+    Field<float>(chuteCondition, 8) = 30.0f;
+    Field<BYTE>(chuteCondition, 0xC) = 1;
+    Field<int>(chuteCondition, 0x10) = 10;
+    y = -1.0f;
+    Require(chute(chuteCondition, context), "slow parachute cut uses feet-first path");
+    y = -17.0f;
+    Require(chute(chuteCondition, context), "fast parachute cut still starts upright");
+    Field<float>(chuteCondition, 8) = 60.0f;
+    Require(!chute(chuteCondition, context), "fast parachute cut skips simple skydive path");
+    Field<BYTE>(chuteCondition, 0xC) = 0;
+    Require(!chute(chuteCondition, context), "skip clearance-based fancy parachute exit");
+    Field<BYTE>(chuteCondition, 0xC) = 1;
+    y = -1.0f;
+    Require(!chute(chuteCondition, context), "slow parachute cut skips simple skydive");
+
+    BYTE ladderCondition[0x28]{};
+    Field<float>(ladderCondition, 0x20) = 15.0f;
+    Field<float>(ladderCondition, 0x1C) = 1.0f;
+    Require(!ladder(ladderCondition, context), "slow ladder drop skips skydive");
+    y = -17.0f;
+    Require(!ladder(ladderCondition, context), "fast ladder drop skips direct skydive");
+    Field<float>(condition, 0x18) = 20.0f;
+    Field<float>(condition, 0x20) = 0.0f;
+    Field<float>(condition, 0x24) = 0.75f;
+    Field<BYTE>(condition, 0x28) = 1;
+    Field<int>(condition, 0x2C) = 10;
+    Require(ray(condition, context), "fast ladder drop still starts upright");
+    y = -1.0f;
+    Require(ray(condition, context), "slow ladder drop enters feet-first path");
+
+    Field<const void*>(owner, 0x48C) = context;
+    Field<unsigned>(image, kUprightFall) = 12;
+    Field<unsigned>(image, 0xD964DC) = 18;
+    currentState = 18;
+    JC2ResumeUprightFall(owner);
+    Require(forcedState == 0, "disabled speed mode leaves Wingsuit fold native");
+    speedEntryInstalled.store(true);
+    JC2ResumeUprightFall(other);
+    Require(forcedState == 0, "ignore a non-local Wingsuit fold");
+    y = -16.0f;
+    JC2ResumeUprightFall(owner);
+    Require(forcedState == 0, "fast Wingsuit fold stays in skydive");
+    y = -15.0f;
+    JC2ResumeUprightFall(owner);
+    Require(forcedState == 12, "slow Wingsuit fold uses feet-first fall");
+    currentState = 42;
+    forcedState = 0;
+    JC2ResumeUprightFall(owner);
+    Require(forcedState == 0, "Wingsuit fold preserves unrelated recovery states");
+
+    BYTE camera[0x84]{};
+    Basis frame[2]{};
+    for (auto& basis : frame)
+    {
+        for (int axis = 0; axis < 4; ++axis)
+            basis.rows[axis][axis] = 1.0f;
+        basis.rows[3][0] = 37.0f;
+    }
+    SmoothCameraHeading(camera, frame);
+    FollowFor(camera).updated = GetTickCount64() - 16;
+    RotateHeading(frame[0], kPi * 0.5f);
+    RotateHeading(frame[1], kPi * 0.5f);
+    for (DWORD offset : {0x18u, 0x1Cu, 0x2Cu, 0x3Cu, 0x40u, 0x54u, 0x64u})
+        Field<float>(camera, offset) = 0.4f;
+    Field<float>(camera, 0x10) = -1.48f;
+    Field<float>(camera, 0x14) = 1.48f;
+    Field<UpdateCamera>(image, kCameraSlot)(camera, frame);
+    Require(nativeCalls == 4, "call native camera with free yaw and preserve vertical limit");
+    for (const auto& basis : frame)
+    {
+        const float angle = std::atan2(-basis.rows[0][2], basis.rows[0][0]);
+        Require(angle > 0.0f && angle < 0.20f, "90 degree turn follows at limited speed");
+        Require(basis.rows[3][0] == 37.0f, "camera smoothing preserves translation");
+    }
+
+    Require(!logging, "logging starts disabled");
+    wchar_t tempPath[MAX_PATH]{};
+    Require(GetCurrentDirectoryW(ARRAYSIZE(tempPath), tempPath) < ARRAYSIZE(tempPath), "resolve log directory");
+    Require(GetTempFileNameW(tempPath, L"fct", 0, logPath) != 0, "create isolated log");
+    logging = true;
+    y = -1.0f;
+    for (int sample = 0; sample < 5; ++sample)
+    {
+        ReadyForSkydive(owner, context, EntryRoute::Jump);
+        ReadyForSkydive(owner, context, EntryRoute::Fall);
+    }
+    y = -16.1f;
+    ReadyForSkydive(owner, context, EntryRoute::Fall);
+    FILE* file = nullptr;
+    Require(_wfopen_s(&file, logPath, L"r") == 0, "read diagnostics");
+    char line[256];
+    Require(std::fgets(line, sizeof(line), file) && std::strstr(line, "Jump: upright"), "report jump route");
+    Require(std::fgets(line, sizeof(line), file) && std::strstr(line, "Fall: upright"), "report fall route");
+    Require(std::fgets(line, sizeof(line), file) && std::strstr(line, "Fall: skydive"), "report threshold crossing");
+    Require(!std::fgets(line, sizeof(line), file), "alternating routes should not flood the log");
+    std::fclose(file);
+    DeleteFileW(logPath);
+    logging = false;
+    Jump(kCheckRay, reinterpret_cast<void*>(&GroundRay));
+    const auto heavy = Field<CheckCondition>(image, kFallDamageSlot);
+    currentState = 12;
+    y = -15.9f;
+    Require(!heavy(condition, context), "upright fall ignores the heavy landing timer");
+    y = -16.0f;
+    hit = true;
+    Require(heavy(condition, context), "strict cutoff");
+    groundGrace = true;
+    for (float speed : {16.0f, 18.0f, 19.99f, 20.0f})
+    {
+        y = -speed;
+        hit = true;
+        Require(ReadyForSkydive(owner, context, EntryRoute::Fall) == (speed >= 20), "near ground entry");
+        Require(heavy(condition, context) == (speed >= 20), "near ground landing");
+        hit = false;
+        Require(ReadyForSkydive(owner, context, EntryRoute::Jump) && heavy(condition, context), "open air");
+    }
+    y = 0;
+    currentState = 18;
+    Require(heavy(condition, context), "preserve freefall impacts");
+    currentState = Field<unsigned>(image, kJumpToFall) = 27;
+    Require(!heavy(condition, context), "upright jump landing");
+    Field<BYTE*>(context, 0x10) = other;
+    Require(heavy(condition, context), "preserve NPC impacts");
+    VirtualFree(image, 0, MEM_RELEASE);
+    std::puts("Falling Control hook smoke tests passed.");
+}

@@ -10,12 +10,15 @@ Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and INI to uninstall
 
 - `SpeedBasedEntry=1` uses downward speed for skydive entry. Set `0` for stock entry.
 - `EntrySpeed=16` sets the threshold in metres per second.
+- `GroundGrace=1` keeps Rico upright within 3 metres of ground until 4 m/s above the threshold. Set `0` for a strict speed cutoff.
 - `FreefallCamera=1` enables full horizontal orbit, smooths automatic heading changes, and removes automatic pitch and recentering. Set `0` for the stock camera.
 - `Logging=0` is the default. Set `1` to record entry decisions and camera turns in `JC2FallingControl.log`. Each launch with logging enabled starts a new log.
 
 Restart the game after editing the INI.
 
 ## Test
+
+Check health and landing animations on drops just below and above the threshold. Upright falls should land normally. Repeat from a high roof to check freefall and impact damage.
 
 1. Walk off two ledges with different drops. Short drops should stay upright. On a long drop, check that Rico enters freefall after gaining downward speed. Repeat with a running jump, over water, and after jumping out of a vehicle in the air.
 2. During a long fall, pan through a full turn with the mouse or right stick. Look toward the horizon and the ground. Alternate dive and slow-down inputs and check for camera snaps.
