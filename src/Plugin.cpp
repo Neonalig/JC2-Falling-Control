@@ -37,7 +37,8 @@ constexpr DWORD kRayFanSlot = 0xAB82D0;
 constexpr DWORD kSeaLevelSlot = 0xAB74F8;
 constexpr DWORD kForwardFanSlot = 0xAB7420;
 constexpr DWORD kRaySlot = 0xAB7468;
-constexpr float kDefaultEntrySpeed = 16.0f;
+constexpr float kDefaultEntrySpeed = 10.0f;
+constexpr float kLandingSpeed = 16.0f;
 constexpr float kPi = 3.14159265f;
 
 struct Velocity
@@ -57,7 +58,8 @@ std::atomic<bool> speedEntryInstalled{};
 float entrySpeed = kDefaultEntrySpeed;
 bool groundGrace;
 bool cameraEnabled;
-DWORD minimumTime = 350;
+DWORD minimumTime = 1000;
+float impactTime = 4.5f;
 float minimumDrop = 4.0f;
 wchar_t logPath[MAX_PATH];
 LONG initialized;
@@ -119,7 +121,7 @@ const BYTE* ConditionPlayer(const void* context)
     return owner && context && Field<const BYTE*>(context, 0x10) == owner ? owner : nullptr;
 }
 
-enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, WingsuitFold, ReelCancel, UprightLanding, Ground, Count };
+enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, WingsuitFold, ReelCancel, UprightLanding, Ground, Impact, Count };
 
 void TraceEntry(float speed, EntryRoute route, bool ready)
 {
@@ -131,7 +133,7 @@ void TraceEntry(float speed, EntryRoute route, bool ready)
             bool ready;
         };
         constexpr const char* names[] = {"Fall", "Jump", "Skydive clearance", "Parachute release",
-                                         "Ladder drop", "Wingsuit fold", "Reel cancel", "Heavy landing suppressed", "Ground within 3 m"};
+                                         "Ladder drop", "Wingsuit fold", "Reel cancel", "Heavy landing suppressed", "Ground within 3 m", "Impact too soon"};
         static_assert(ARRAYSIZE(names) == static_cast<size_t>(EntryRoute::Count));
         static thread_local EntryTrace traces[ARRAYSIZE(names)]{};
         const auto index = static_cast<size_t>(route);
@@ -146,7 +148,7 @@ void TraceEntry(float speed, EntryRoute route, bool ready)
     }
 }
 
-bool NearGround(const void* context)
+bool GroundWithin(const void* context, float metres)
 {
     // The native ray condition takes a world direction and an offset from Rico's feet.
     struct Ray
@@ -157,13 +159,36 @@ bool NearGround(const void* context)
         float distance;
         BYTE onHit, rotateOffset, rotateDirection;
     };
-    const Ray ray = {{}, {0, -1, 0}, {0, 0.5f, 0}, 3.5f, 1, 0, 0};
+    const Ray ray = {{}, {0, -1, 0}, {0, 0.5f, 0}, metres + 0.5f, 1, 0, 0};
     return CheckNative(kCheckRay, &ray, context);
 }
 
-bool GroundGrace(float speed, const void* context)
+bool GroundGrace(float speed, const void* context, float threshold)
 {
-    return groundGrace && speed >= entrySpeed && speed < entrySpeed + kSpeedMargin && NearGround(context);
+    return groundGrace && speed >= threshold && speed < threshold + kSpeedMargin && GroundWithin(context, 3.0f);
+}
+
+float ImpactClearance(float speed)
+{
+    // JC2 upright falls gained about 5.3 m/s in 250 ms. Project the drop to the selected time.
+    constexpr float acceleration = 21.0f;
+    return impactTime * (speed + 0.5f * acceleration * impactTime);
+}
+
+bool ImpactSoon(float speed, const void* context, const void* seaCondition)
+{
+    if (impactTime <= 0)
+        return false;
+    const float distance = ImpactClearance(speed);
+    if (seaCondition)
+    {
+        // Keep the native reference point used by the above-water condition.
+        DWORD check[5];
+        std::memcpy(check, seaCondition, sizeof(check));
+        Field<float>(check, 8) = distance;
+        return !CheckNative(kCheckSeaLevel, check, context);
+    }
+    return GroundWithin(context, distance);
 }
 
 struct UprightDrop
@@ -218,14 +243,19 @@ bool PassedGuards(const BYTE* owner)
     return ready;
 }
 
-bool ReadyForSkydive(const BYTE* owner, const void* context, EntryRoute route)
+bool ReadyForSkydive(const BYTE* owner, const void* context, EntryRoute route, const void* seaCondition = nullptr)
 {
     if (!PassedGuards(owner))
         return false;
     const float speed = DownwardSpeed(owner);
-    const bool grace = GroundGrace(speed, context);
-    const bool ready = std::isfinite(speed) && speed >= entrySpeed && !grace;
-    TraceEntry(speed, grace ? EntryRoute::Ground : route, ready);
+    if (!std::isfinite(speed) || speed < entrySpeed)
+    {
+        TraceEntry(speed, route, false);
+        return false;
+    }
+    const bool grace = GroundGrace(speed, context, entrySpeed);
+    const bool ready = !grace && !ImpactSoon(speed, context, seaCondition);
+    TraceEntry(speed, grace ? EntryRoute::Ground : ready ? route : EntryRoute::Impact, ready);
     return ready;
 }
 
@@ -251,7 +281,8 @@ bool __fastcall CheckFallDamage(const void* condition, void*, const void* contex
         return true;
 
     const float speed = DownwardSpeed(owner);
-    if (!std::isfinite(speed) || (speed >= entrySpeed && !GroundGrace(speed, context)))
+    const float landing = std::max(kLandingSpeed, entrySpeed);
+    if (!std::isfinite(speed) || (speed >= landing && !GroundGrace(speed, context, landing)))
         return true;
 
     TraceEntry(speed, EntryRoute::UprightLanding, false);
@@ -330,7 +361,7 @@ bool __fastcall CheckSeaLevel(const void* condition, void*, const void* context)
     if (Field<float>(condition, 0x08) == 28.5f && Field<BYTE>(condition, 0x0C) != 0)
     {
         if (const auto* owner = ConditionPlayer(context))
-            return ReadyForSkydive(owner, context, EntryRoute::Clearance);
+            return ReadyForSkydive(owner, context, EntryRoute::Clearance, condition);
     }
     return CheckNative(kCheckSeaLevel, condition, context);
 }
@@ -600,7 +631,7 @@ static void ResumeUprightFall(const BYTE* owner, EntryRoute route)
 
     const float speed = DownwardSpeed(owner);
     const auto setState = Field<SetState>(image, kStateSlot);
-    if (std::isfinite(speed) && speed < entrySpeed &&
+    if (std::isfinite(speed) && speed < std::max(kLandingSpeed, entrySpeed) &&
         setState == reinterpret_cast<SetState>(image + kSetState))
     {
         ResetDrop();
@@ -651,7 +682,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     groundGrace = GetPrivateProfileIntW(L"Falling", L"GroundGrace", 1, iniPath) != 0;
     const bool camera = GetPrivateProfileIntW(L"Falling", L"FreefallCamera", 1, iniPath) != 0;
     wchar_t value[32];
-    GetPrivateProfileStringW(L"Falling", L"EntrySpeed", L"16", value, ARRAYSIZE(value), iniPath);
+    GetPrivateProfileStringW(L"Falling", L"EntrySpeed", L"10", value, ARRAYSIZE(value), iniPath);
     wchar_t* end;
     const float configuredSpeed = std::wcstof(value, &end);
     if (end != value && !*end && std::isfinite(configuredSpeed) && configuredSpeed > 0.0f)
@@ -659,13 +690,18 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     else
         Log("Invalid EntrySpeed. Using %.2f m/s.\n", entrySpeed);
 
-    const auto delay = GetPrivateProfileIntW(L"Falling", L"MinimumTimeMs", 350, iniPath);
+    const auto delay = GetPrivateProfileIntW(L"Falling", L"MinimumTimeMs", 1000, iniPath);
     if (delay <= 5000)
         minimumTime = delay;
     GetPrivateProfileStringW(L"Falling", L"MinimumDrop", L"4", value, ARRAYSIZE(value), iniPath);
     const float distance = std::wcstof(value, &end);
     if (end != value && !*end && std::isfinite(distance) && distance >= 0 && distance <= 100)
         minimumDrop = distance;
+
+    GetPrivateProfileStringW(L"Falling", L"ImpactTime", L"4.5", value, ARRAYSIZE(value), iniPath);
+    const float seconds = std::wcstof(value, &end);
+    if (end != value && !*end && std::isfinite(seconds) && seconds >= 0 && seconds <= 10)
+        impactTime = seconds;
 
     image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     if (!SupportedImage())
@@ -677,7 +713,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (Install(speedBased, camera))
     {
         speedEntryInstalled.store(speedBased);
-        Log("Upright guards: %lu ms, %.2f m drop.\n", minimumTime, minimumDrop);
+        Log("Upright guards: %lu ms, %.2f m drop, %.2f s to impact.\n", minimumTime, minimumDrop, impactTime);
         Log("Falling Control " JC2_FALLING_VERSION " initialized. Speed-based entry %s at %.2f m/s. Freefall camera %s.\n",
             speedBased ? "on" : "off", entrySpeed, camera ? "on" : "off");
     }

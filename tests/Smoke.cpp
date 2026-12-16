@@ -16,6 +16,19 @@ unsigned forcedState;
 void Require(bool pass, const char* message);
 
 bool hit;
+bool __fastcall ProjectGround(const void* ray, void*, const void* source)
+{
+    Require(source == context && Field<float>(ray, 0x20) == 258.125f, "ground check includes foot offset");
+    return hit;
+}
+
+bool __fastcall ProjectWater(const void* check, void*, const void* source)
+{
+    Require(source == context && Field<float>(check, 8) == 257.625f && Field<unsigned>(check, 16) == 2,
+            "preserve the water reference point");
+    return !hit;
+}
+
 bool __fastcall GroundRay(const void* ray, void*, const void* source)
 {
     Require(source == context && Field<float>(ray, 0xC) == -1.0f &&
@@ -139,6 +152,27 @@ int main()
     VirtualQuery(image + kCameraSlot, &region, sizeof(region));
     Require(region.Protect == PAGE_READONLY, "restore protection on shared camera and ray page");
 
+    Require(entrySpeed == 10 && minimumTime == 1000 && impactTime == 4.5f, "JC3 entry defaults");
+    Require(ImpactClearance(10) == 257.625f, "project downward movement for 4.5 seconds");
+    Jump(kCheckRay, reinterpret_cast<void*>(&ProjectGround));
+    Jump(kCheckSeaLevel, reinterpret_cast<void*>(&ProjectWater));
+    DWORD water[5]{0, 0, 0, 1, 2};
+    Field<float>(water, 8) = 28.5f;
+    y = -10;
+    for (bool blocked : {true, false})
+    {
+        hit = blocked;
+        drop = {owner, GetTickCount() - 1010, GetTickCount(), 5};
+        Require(ReadyForSkydive(owner, context, EntryRoute::Fall) == !blocked, "predicted terrain impact");
+        Require(CheckSeaLevel(water, nullptr, context) == !blocked, "predicted water impact");
+        Require(Field<float>(water, 8) == 28.5f, "water check leaves stock data intact");
+    }
+    Jump(kCheckRay, reinterpret_cast<void*>(&NativeCondition));
+    Jump(kCheckSeaLevel, reinterpret_cast<void*>(&NativeCondition));
+    ResetDrop();
+    impactTime = 0;
+    minimumTime = 350;
+    entrySpeed = 16;
     UprightDrop test;
     Require(!test.Update(owner, 1000, 40) && !test.Update(owner, 1200, 45) &&
             !test.Update(owner, 1349, 39), "distance alone cannot bypass timer");
@@ -328,11 +362,13 @@ int main()
     y = -17;
     Require(heavy(condition, context), "fast grapple drop keeps damage");
     currentState = 12;
+    entrySpeed = 10;
     y = -15.9f;
     Require(!heavy(condition, context), "upright fall ignores the heavy landing timer");
     y = -16.0f;
     hit = true;
     Require(heavy(condition, context), "strict cutoff");
+    entrySpeed = 16;
     groundGrace = true;
     for (float speed : {16.0f, 18.0f, 19.99f, 20.0f})
     {
