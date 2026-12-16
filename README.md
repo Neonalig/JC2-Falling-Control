@@ -2,7 +2,7 @@
 
 ![Falling Control](artwork/cover.png)
 
-Uses a configurable downward speed for skydive entry. Parachute releases and ladder drops start feet-first. A supported Wingsuit build can also return to an upright fall after an air-brake fold at low downward speed. Frees horizontal orbit, smooths automatic heading changes, and removes automatic dive and brake pitch.
+Checks downward speed after at least 350 ms upright and a 4 metre drop. Parachute releases and ladder drops start feet-first. A supported Wingsuit build can also return to an upright fall after an air-brake fold at low downward speed. Frees horizontal orbit, smooths automatic heading changes, and removes automatic dive and brake pitch.
 
 Upright falls use normal landings. Within 3 metres of ground, Ground Grace delays skydive entry by up to 4 m/s. See [installation and test steps](INSTALL.md).
 

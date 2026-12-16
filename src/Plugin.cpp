@@ -29,6 +29,9 @@ constexpr DWORD kJumpToFall = 0xD97030;
 constexpr DWORD kFallDamageSlot = 0xAB7330;
 constexpr DWORD kCheckFallDamage = 0x3F84C0;
 constexpr float kSpeedMargin = 4.0f;
+constexpr DWORD kParachuteCameraSlot = 0xAB8208;
+constexpr DWORD kUpdateParachuteCamera = 0x2B26A0;
+constexpr DWORD kInParachute = 0x36FC30;
 constexpr DWORD kCameraSlot = 0xAB8234;
 constexpr DWORD kRayFanSlot = 0xAB82D0;
 constexpr DWORD kSeaLevelSlot = 0xAB74F8;
@@ -53,6 +56,9 @@ bool logging;
 std::atomic<bool> speedEntryInstalled{};
 float entrySpeed = kDefaultEntrySpeed;
 bool groundGrace;
+bool cameraEnabled;
+DWORD minimumTime = 350;
+float minimumDrop = 4.0f;
 wchar_t logPath[MAX_PATH];
 LONG initialized;
 
@@ -160,8 +166,62 @@ bool GroundGrace(float speed, const void* context)
     return groundGrace && speed >= entrySpeed && speed < entrySpeed + kSpeedMargin && NearGround(context);
 }
 
+struct UprightDrop
+{
+    const BYTE* owner{};
+    DWORD start{}, last{};
+    float peak{};
+    bool passed{};
+
+    bool Update(const BYTE* player, DWORD now, float height)
+    {
+        if (player != owner || now - last > 250)
+            *this = {player, now, now, height};
+        last = now;
+        peak = std::max(peak, height);
+        passed = now - start >= minimumTime && peak - height >= minimumDrop;
+        return passed;
+    }
+};
+
+// Jump, fall and clearance conditions can run on different jobs in the same descent.
+SRWLOCK dropLock = SRWLOCK_INIT;
+UprightDrop drop;
+const BYTE* canopyOwner{};
+DWORD canopyTime{};
+
+void ResetDrop()
+{
+    AcquireSRWLockExclusive(&dropLock);
+    drop = {};
+    canopyOwner = nullptr;
+    ReleaseSRWLockExclusive(&dropLock);
+}
+
+bool PassedGuards(const BYTE* owner)
+{
+    const float height = Field<float>(owner, 0x190);
+    if (!std::isfinite(height))
+        return false;
+    AcquireSRWLockExclusive(&dropLock);
+    const DWORD now = GetTickCount();
+    const bool previous = drop.owner == owner && now - drop.last <= 250 && drop.passed;
+    const bool ready = drop.Update(owner, now, height);
+    const bool report = logging && ready && !previous && (minimumTime || minimumDrop > 0);
+    const auto elapsed = now - drop.start;
+    const auto distance = drop.peak - height;
+    if (ready)
+        canopyOwner = nullptr;
+    ReleaseSRWLockExclusive(&dropLock);
+    if (report)
+        Log("Upright fall cleared after %lu ms and %.2f m.\n", elapsed, distance);
+    return ready;
+}
+
 bool ReadyForSkydive(const BYTE* owner, const void* context, EntryRoute route)
 {
+    if (!PassedGuards(owner))
+        return false;
     const float speed = DownwardSpeed(owner);
     const bool grace = GroundGrace(speed, context);
     const bool ready = std::isfinite(speed) && speed >= entrySpeed && !grace;
@@ -242,6 +302,7 @@ bool __fastcall CheckForwardFan(const void* condition, void*, const void* contex
             const bool inverted = Field<BYTE>(condition, 0x0C) != 0;
             if (distance == 30.0f && inverted)
             {
+                ResetDrop();
                 TraceEntry(DownwardSpeed(owner), EntryRoute::ParachuteRelease, false);
                 return true;
             }
@@ -381,6 +442,66 @@ void __fastcall UpdateFreefallCamera(void* camera, void*, void* frame)
     reinterpret_cast<UpdateCamera>(image + kUpdateCamera)(camera, frame);
 }
 
+void __fastcall UpdateParachuteCamera(void* camera, void*, void* frame)
+{
+    reinterpret_cast<UpdateCamera>(image + kUpdateParachuteCamera)(camera, frame);
+    const auto* owner = LocalPlayer();
+    using InParachute = bool(__thiscall*)(const void*);
+    if (owner && Field<const void*>(owner, 0x48C) && reinterpret_cast<InParachute>(image + kInParachute)(owner))
+    {
+        AcquireSRWLockExclusive(&dropLock);
+        canopyOwner = owner;
+        canopyTime = GetTickCount();
+        drop = {};
+        ReleaseSRWLockExclusive(&dropLock);
+    }
+}
+
+void RecoverCanopyDrop()
+{
+    const auto* owner = LocalPlayer();
+    if (!owner || !Field<const void*>(owner, 0x48C))
+        return;
+
+    const unsigned state = *reinterpret_cast<ReadState>(image + kReadState)(owner, 0);
+    if (!state || (state != Field<unsigned>(image, 0xD965C8) &&
+                   state != Field<unsigned>(image, 0xD96DCC) && state != Field<unsigned>(image, 0xD964DC)))
+        return;
+
+    AcquireSRWLockExclusive(&dropLock);
+    const DWORD now = GetTickCount();
+    const bool observed = canopyOwner == owner;
+    const bool direct = observed && now - canopyTime <= 250;
+    const bool cleared = drop.owner == owner && drop.passed && now - drop.last <= 250;
+    const DWORD age = observed ? now - canopyTime : 0;
+    canopyOwner = nullptr;
+    ReleaseSRWLockExclusive(&dropLock);
+    const auto setState = Field<SetState>(image, kStateSlot);
+    static thread_local DWORD lastReport{};
+    if (logging && !direct && !cleared && now - lastReport > 750)
+    {
+        Log("Freefall state %08X without recent clearance. Canopy observed %d, age %lu ms.\n",
+            state, observed, age);
+    }
+    lastReport = now;
+    if (direct && setState == reinterpret_cast<SetState>(image + kSetState))
+    {
+        ResetDrop();
+        setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
+        Log("Direct parachute exit from state %08X. Started upright fall.\n", state);
+    }
+}
+
+void __fastcall ObserveFreefallCamera(void* camera, void*, void* frame)
+{
+    if (cameraEnabled)
+        UpdateFreefallCamera(camera, nullptr, frame);
+    else
+        reinterpret_cast<UpdateCamera>(image + kUpdateCamera)(camera, frame);
+    if (speedEntryInstalled.load())
+        RecoverCanopyDrop();
+}
+
 bool SupportedImage()
 {
     if (!image || Field<WORD>(image, 0) != IMAGE_DOS_SIGNATURE)
@@ -404,8 +525,10 @@ struct Hook
 
 bool Install(bool speedBased, bool camera)
 {
+    cameraEnabled = camera;
     Hook hooks[] = {
-        {kCameraSlot, kUpdateCamera, reinterpret_cast<void*>(&UpdateFreefallCamera), camera},
+        {kParachuteCameraSlot, kUpdateParachuteCamera, reinterpret_cast<void*>(&UpdateParachuteCamera), speedBased},
+        {kCameraSlot, kUpdateCamera, reinterpret_cast<void*>(&ObserveFreefallCamera), camera || speedBased},
         {kRayFanSlot, kCheckRayFan, reinterpret_cast<void*>(&CheckRayFan), speedBased},
         {kSeaLevelSlot, kCheckSeaLevel, reinterpret_cast<void*>(&CheckSeaLevel), speedBased},
         {kForwardFanSlot, kCheckForwardFan, reinterpret_cast<void*>(&CheckForwardFan), speedBased},
@@ -480,6 +603,7 @@ static void ResumeUprightFall(const BYTE* owner, EntryRoute route)
     if (std::isfinite(speed) && speed < entrySpeed &&
         setState == reinterpret_cast<SetState>(image + kSetState))
     {
+        ResetDrop();
         setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
         TraceEntry(speed, route, false);
     }
@@ -535,6 +659,14 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     else
         Log("Invalid EntrySpeed. Using %.2f m/s.\n", entrySpeed);
 
+    const auto delay = GetPrivateProfileIntW(L"Falling", L"MinimumTimeMs", 350, iniPath);
+    if (delay <= 5000)
+        minimumTime = delay;
+    GetPrivateProfileStringW(L"Falling", L"MinimumDrop", L"4", value, ARRAYSIZE(value), iniPath);
+    const float distance = std::wcstof(value, &end);
+    if (end != value && !*end && std::isfinite(distance) && distance >= 0 && distance <= 100)
+        minimumDrop = distance;
+
     image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     if (!SupportedImage())
     {
@@ -545,6 +677,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (Install(speedBased, camera))
     {
         speedEntryInstalled.store(speedBased);
+        Log("Upright guards: %lu ms, %.2f m drop.\n", minimumTime, minimumDrop);
         Log("Falling Control " JC2_FALLING_VERSION " initialized. Speed-based entry %s at %.2f m/s. Freefall camera %s.\n",
             speedBased ? "on" : "off", entrySpeed, camera ? "on" : "off");
     }

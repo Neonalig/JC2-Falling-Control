@@ -10,6 +10,8 @@ Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and INI to uninstall
 
 - `SpeedBasedEntry=1` uses downward speed for skydive entry. Set `0` for stock entry.
 - `EntrySpeed=16` sets the threshold in metres per second.
+- `MinimumTimeMs=350` sets the minimum upright time before checking speed (0-5000 ms).
+- `MinimumDrop=4` sets the minimum vertical drop from the peak of the current fall (0-100 metres). Set either minimum to 0 to disable that check.
 - `GroundGrace=1` keeps Rico upright within 3 metres of ground until 4 m/s above the threshold. Set `0` for a strict speed cutoff.
 - `FreefallCamera=1` enables full horizontal orbit, smooths automatic heading changes, and removes automatic pitch and recentering. Set `0` for the stock camera.
 - `Logging=0` is the default. Set `1` to record entry decisions and camera turns in `JC2FallingControl.log`. Each launch with logging enabled starts a new log.

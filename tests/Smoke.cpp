@@ -52,6 +52,17 @@ Velocity* __fastcall NativeVelocity(const void* physics, void*, Velocity* veloci
     return velocity;
 }
 
+bool __fastcall InCanopy(const void* character)
+{
+    return character == owner;
+}
+
+int stockUpdates;
+void __fastcall StockCamera(void*, void*, void*)
+{
+    ++stockUpdates;
+}
+
 void __fastcall NativeCamera(void* camera, void*, void*)
 {
     for (DWORD offset : {0x18u, 0x1Cu, 0x2Cu, 0x3Cu, 0x40u, 0x54u, 0x64u})
@@ -88,9 +99,12 @@ int main()
     Require(image != nullptr, "allocate synthetic image");
     DWORD old;
     for (DWORD address : {kUpdateCamera, kCheckRayFan, kCheckSeaLevel, kReadVelocity, kCheckForwardFan, kCheckRay,
-                          kReadState, kSetState, kCheckFallDamage})
+                          kReadState, kSetState, kCheckFallDamage, kUpdateParachuteCamera, kInParachute})
         Require(VirtualProtect(image + address, 16, PAGE_EXECUTE_READWRITE, &old) != FALSE, "authorize stubs");
 
+    Jump(kUpdateParachuteCamera, reinterpret_cast<void*>(&StockCamera));
+    Jump(kInParachute, reinterpret_cast<void*>(&InCanopy));
+    Field<BYTE*>(image, kParachuteCameraSlot) = image + kUpdateParachuteCamera;
     Jump(kUpdateCamera, reinterpret_cast<void*>(&NativeCamera));
     Jump(kCheckRayFan, reinterpret_cast<void*>(&NativeCondition));
     Jump(kCheckSeaLevel, reinterpret_cast<void*>(&NativeCondition));
@@ -125,6 +139,22 @@ int main()
     VirtualQuery(image + kCameraSlot, &region, sizeof(region));
     Require(region.Protect == PAGE_READONLY, "restore protection on shared camera and ray page");
 
+    UprightDrop test;
+    Require(!test.Update(owner, 1000, 40) && !test.Update(owner, 1200, 45) &&
+            !test.Update(owner, 1349, 39), "distance alone cannot bypass timer");
+    Require(!test.Update(owner, 1350, 42) && test.Update(owner, 1351, 41), "measure drop from peak");
+    Require(!test.Update(owner, 1700, 20), "new descent resets both guards");
+    Require(!test.Update(other, 1750, 0) && test.peak == 0, "new owner resets height");
+    y = -30.0f;
+    Require(!ReadyForSkydive(owner, context, EntryRoute::Fall) &&
+            !ReadyForSkydive(owner, context, EntryRoute::Clearance), "fast drop waits for both guards");
+    drop.start -= 350;
+    Require(!ReadyForSkydive(owner, context, EntryRoute::Jump), "timer alone cannot start skydive");
+    Field<float>(owner, 0x190) = -4;
+    Require(ReadyForSkydive(owner, context, EntryRoute::Fall), "speed check opens after both guards");
+    ResetDrop();
+    minimumTime = 0;
+    minimumDrop = 0;
     const auto ray = Field<CheckCondition>(image, kRayFanSlot);
     const auto sea = Field<CheckCondition>(image, kSeaLevelSlot);
     const auto chute = Field<CheckCondition>(image, kForwardFanSlot);
@@ -197,6 +227,24 @@ int main()
     JC2ResumeUprightFall(owner);
     Require(forcedState == 0, "disabled speed mode leaves Wingsuit fold native");
     speedEntryInstalled.store(true);
+    cameraEnabled = false;
+    Jump(kUpdateCamera, reinterpret_cast<void*>(&StockCamera));
+    Field<UpdateCamera>(image, kParachuteCameraSlot)(nullptr, nullptr);
+    currentState = Field<unsigned>(image, 0xD965C8) = 0x143;
+    Field<UpdateCamera>(image, kCameraSlot)(nullptr, nullptr);
+    Require(stockUpdates == 2, "stock camera updates survive chute recovery");
+    cameraEnabled = true;
+    Jump(kUpdateCamera, reinterpret_cast<void*>(&NativeCamera));
+    Require(forcedState == 12, "direct chute cut enters upright fall");
+    forcedState = 0;
+    RecoverCanopyDrop();
+    Require(!forcedState, "only recover once");
+    canopyOwner = owner;
+    canopyTime = GetTickCount() - 500;
+    RecoverCanopyDrop();
+    Require(!forcedState, "ignore stale canopy");
+    ResetDrop();
+    currentState = 18;
     JC2ResumeUprightFall(other);
     Require(forcedState == 0, "ignore a non-local Wingsuit fold");
     y = -16.0f;
