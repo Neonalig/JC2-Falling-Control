@@ -712,12 +712,13 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    jc2::AfterProfile("FallingControl::Install", [] {
+    jc2::QueueStartup("FallingControl::Install", [] {
         if (!Install(speedBased, camera))
-            return;
+            return false;
         speedEntryInstalled.store(speedBased);
         Log("Upright guards: %lu ms, %.2f m drop, %.2f s to impact.\n", minimumTime, minimumDrop, impactTime);
         Log("Falling Control " JC2_FALLING_VERSION " initialized. Speed-based entry %s at %.2f m/s. Freefall camera %s.\n",
             speedBased ? "on" : "off", entrySpeed, camera ? "on" : "off");
+        return true;
     }, logging ? logPath : nullptr);
 }
