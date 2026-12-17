@@ -1,5 +1,6 @@
 #include <Windows.h>
 #include "JC2Logging.h"
+#include "JC2Startup.h"
 
 #include <algorithm>
 #include <atomic>
@@ -679,9 +680,9 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (logging)
         DeleteFileW(logPath);
 
-    const bool speedBased = GetPrivateProfileIntW(L"Falling", L"SpeedBasedEntry", 1, iniPath) != 0;
+    static const bool speedBased = GetPrivateProfileIntW(L"Falling", L"SpeedBasedEntry", 1, iniPath) != 0;
     groundGrace = GetPrivateProfileIntW(L"Falling", L"GroundGrace", 1, iniPath) != 0;
-    const bool camera = GetPrivateProfileIntW(L"Falling", L"FreefallCamera", 1, iniPath) != 0;
+    static const bool camera = GetPrivateProfileIntW(L"Falling", L"FreefallCamera", 1, iniPath) != 0;
     wchar_t value[32];
     GetPrivateProfileStringW(L"Falling", L"EntrySpeed", L"10", value, ARRAYSIZE(value), iniPath);
     wchar_t* end;
@@ -711,11 +712,12 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    if (Install(speedBased, camera))
-    {
+    jc2::AfterProfile("FallingControl::Install", [] {
+        if (!Install(speedBased, camera))
+            return;
         speedEntryInstalled.store(speedBased);
         Log("Upright guards: %lu ms, %.2f m drop, %.2f s to impact.\n", minimumTime, minimumDrop, impactTime);
         Log("Falling Control " JC2_FALLING_VERSION " initialized. Speed-based entry %s at %.2f m/s. Freefall camera %s.\n",
             speedBased ? "on" : "off", entrySpeed, camera ? "on" : "off");
-    }
+    }, logging ? logPath : nullptr);
 }

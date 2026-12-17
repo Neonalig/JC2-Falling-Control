@@ -1,5 +1,7 @@
 # JC2 Falling Control
 
+Requires JC2 Asset Composition 0.7.12 or later.
+
 ![Falling Control](artwork/cover.png)
 
 Checks for 10 m/s downward speed after 1 second upright and a 4 metre drop. Freefall starts with more than 1 second of estimated airtime left. Parachute releases and ladder drops start feet-first. A supported Wingsuit build can also return to an upright fall after an air-brake fold at low downward speed. Frees horizontal orbit, smooths automatic heading changes, and removes automatic dive and brake pitch.

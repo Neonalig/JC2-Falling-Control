@@ -1,6 +1,6 @@
 # Install
 
-1. Exit Just Cause 2.
+1. Exit Just Cause 2 and deploy JC2 Asset Composition 0.7.12 or later.
 2. Install the ZIP in Vortex or copy the ASI and INI beside `JustCause2.exe`. For manual installation, you can skip the `fomod` folder. Use a Win32 ASI loader that calls `InitializeASI`.
 3. Start the game.
 
