@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2FallingControl VERSION 1.0.9 LANGUAGES CXX)
+project(JC2FallingControl VERSION 1.0.15 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -16,7 +16,6 @@ target_compile_definitions(JC2FallingControl PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX JC2_FALLING_VERSION="${PROJECT_VERSION}")
 set_target_properties(JC2FallingControl PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2FallingControl LIBRARY DESTINATION .)
-install(FILES JC2FallingControl.ini INSTALL.md DESTINATION .)
 install(FILES LICENSE DESTINATION . RENAME JC2FallingControl-License.txt)
 
 include(CTest)
@@ -28,3 +27,6 @@ if(BUILD_TESTING)
     target_compile_definitions(FallingTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX JC2_FALLING_VERSION="test")
     add_test(NAME FallingTests COMMAND FallingTests)
 endif()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/../Asset Composition/sdk/JC2Settings.cmake")
+jc2_install_settings("${CMAKE_CURRENT_SOURCE_DIR}/jc2.falling-control.jc2settings.json")

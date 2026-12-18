@@ -1,3 +1,4 @@
+#include "JC2Settings.h"
 #include <Windows.h>
 #include "JC2Logging.h"
 #include "JC2Startup.h"
@@ -675,7 +676,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     std::wmemcpy(logPath, iniPath, directoryLength);
     std::wmemcpy(logPath + directoryLength, logName, ARRAYSIZE(logName));
-    std::wmemcpy(iniPath + directoryLength, configName, ARRAYSIZE(configName));
+    if (!jc2::GameSettingsPath(iniPath, "jc2.falling-control", configName))
+        return;
     logging = jc2::logging::Enabled(iniPath, L"Falling");
     if (logging)
         DeleteFileW(logPath);
