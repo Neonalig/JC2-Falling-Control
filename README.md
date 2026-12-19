@@ -1,6 +1,6 @@
 # JC2 Falling Control
 
-Requires JC2 Asset Composition 0.7.15 or later.
+Requires JC2 Asset Composition 0.11.0 or later.
 
 ![Falling Control](artwork/cover.png)
 

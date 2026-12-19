@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include "JC2Logging.h"
 #include "JC2Startup.h"
+#include "JC2Workers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -56,15 +57,21 @@ using ReadState = const unsigned*(__thiscall*)(const void*, unsigned);
 using SetState = void(__thiscall*)(void*, const unsigned*);
 
 BYTE* image;
-bool logging;
-std::atomic<bool> speedEntryInstalled{};
-float entrySpeed = kDefaultEntrySpeed;
-bool groundGrace;
-bool cameraEnabled;
-DWORD minimumTime = 1000;
-float impactTime = 1.0f;
-float minimumDrop = 4.0f;
+jc2::logging::Live fallingLog;
+jc2::LiveSettings liveSettings{"jc2.falling-control"};
+bool settingsPending;
+std::atomic<bool> hooksInstalled{};
+std::atomic<bool> speedBasedEntry{true};
+std::atomic<float> entrySpeed{kDefaultEntrySpeed};
+std::atomic<bool> groundGrace{};
+std::atomic<bool> cameraEnabled{};
+std::atomic<DWORD> minimumTime{1000};
+std::atomic<float> impactTime{1.0f};
+std::atomic<float> minimumDrop{4.0f};
+// Tick of the last freefall or canopy camera update for the local player.
+std::atomic<DWORD> fallActivity{};
 wchar_t logPath[MAX_PATH];
+wchar_t settingsPath[MAX_PATH];
 LONG initialized;
 
 template<class T>
@@ -81,19 +88,16 @@ T& Field(void* object, DWORD offset)
 
 void Log(const char* format, ...)
 {
-    if (!logging || !logPath[0])
+    if (!fallingLog.Enabled())
         return;
 
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, logPath, L"a") != 0)
-        return;
-
-    std::fprintf(file, "[%lu] ", GetTickCount());
+    char message[512];
     va_list args;
     va_start(args, format);
-    std::vfprintf(file, format, args);
+    const int size = std::vsnprintf(message, sizeof(message), format, args);
     va_end(args);
-    std::fclose(file);
+    if (size > 0)
+        fallingLog.Write(message);
 }
 
 const BYTE* LocalPlayer()
@@ -128,7 +132,7 @@ enum class EntryRoute { Fall, Jump, Clearance, ParachuteRelease, LadderDrop, Win
 
 void TraceEntry(float speed, EntryRoute route, bool ready)
 {
-    if (logging)
+    if (fallingLog.Enabled())
     {
         struct EntryTrace
         {
@@ -145,7 +149,7 @@ void TraceEntry(float speed, EntryRoute route, bool ready)
         if (!trace.time || now - trace.time > 750 || ready != trace.ready)
         {
             Log("%s: %s at %.2f m/s downward (threshold %.2f).\n",
-                names[index], ready ? "skydive" : "upright", speed, entrySpeed);
+                names[index], ready ? "skydive" : "upright", speed, entrySpeed.load());
             trace = {now, ready};
         }
     }
@@ -235,7 +239,7 @@ bool PassedGuards(const BYTE* owner)
     const DWORD now = GetTickCount();
     const bool previous = drop.owner == owner && now - drop.last <= 250 && drop.passed;
     const bool ready = drop.Update(owner, now, height);
-    const bool report = logging && ready && !previous && (minimumTime || minimumDrop > 0);
+    const bool report = fallingLog.Enabled() && ready && !previous && (minimumTime || minimumDrop > 0);
     const auto elapsed = now - drop.start;
     const auto distance = drop.peak - height;
     if (ready)
@@ -273,6 +277,8 @@ bool __fastcall CheckFallDamage(const void* condition, void*, const void* contex
 {
     if (!CheckNative(kCheckFallDamage, condition, context))
         return false;
+    if (!speedBasedEntry)
+        return true;
 
     const auto* owner = ConditionPlayer(context);
     if (!owner)
@@ -284,7 +290,7 @@ bool __fastcall CheckFallDamage(const void* condition, void*, const void* contex
         return true;
 
     const float speed = DownwardSpeed(owner);
-    const float landing = std::max(kLandingSpeed, entrySpeed);
+    const float landing = std::max(kLandingSpeed, entrySpeed.load());
     if (!std::isfinite(speed) || (speed >= landing && !GroundGrace(speed, context, landing)))
         return true;
 
@@ -294,6 +300,8 @@ bool __fastcall CheckFallDamage(const void* condition, void*, const void* contex
 
 bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
 {
+    if (!speedBasedEntry)
+        return CheckNative(kCheckRayFan, condition, context);
     // These fields distinguish the clearance conditions in Rico's base state machine.
     const float distance = Field<float>(condition, 0x18);
     const float originY = Field<float>(condition, 0x20);
@@ -326,6 +334,8 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
 
 bool __fastcall CheckForwardFan(const void* condition, void*, const void* context)
 {
+    if (!speedBasedEntry)
+        return CheckNative(kCheckForwardFan, condition, context);
     // Seed S_FALL on release. Its normal update owns the speed check and skydive transition.
     const float distance = Field<float>(condition, 0x08);
     if (Field<int>(condition, 0x10) == 10 && (distance == 30.0f || distance == 60.0f))
@@ -349,7 +359,7 @@ bool __fastcall CheckForwardFan(const void* condition, void*, const void* contex
 
 bool __fastcall CheckRay(const void* condition, void*, const void* context)
 {
-    if (Field<float>(condition, 0x20) == 15.0f && Field<float>(condition, 0x14) == 0.0f &&
+    if (speedBasedEntry && Field<float>(condition, 0x20) == 15.0f && Field<float>(condition, 0x14) == 0.0f &&
         Field<float>(condition, 0x18) == 0.0f && Field<float>(condition, 0x1C) == 1.0f &&
         Field<BYTE>(condition, 0x24) == 0)
     {
@@ -361,7 +371,7 @@ bool __fastcall CheckRay(const void* condition, void*, const void* context)
 
 bool __fastcall CheckSeaLevel(const void* condition, void*, const void* context)
 {
-    if (Field<float>(condition, 0x08) == 28.5f && Field<BYTE>(condition, 0x0C) != 0)
+    if (speedBasedEntry && Field<float>(condition, 0x08) == 28.5f && Field<BYTE>(condition, 0x0C) != 0)
     {
         if (const auto* owner = ConditionPlayer(context))
             return ReadyForSkydive(owner, context, EntryRoute::Clearance, condition);
@@ -443,7 +453,7 @@ void SmoothCameraHeading(const void* camera, void* frame)
         RotateHeading(Field<Basis>(frame, 0x40), correction);
     }
 
-    if (logging)
+    if (fallingLog.Enabled())
     {
         const auto* owner = LocalPlayer();
         const unsigned state = owner ? *reinterpret_cast<ReadState>(image + kReadState)(owner, 0) : 0;
@@ -481,7 +491,10 @@ void __fastcall UpdateParachuteCamera(void* camera, void*, void* frame)
     reinterpret_cast<UpdateCamera>(image + kUpdateParachuteCamera)(camera, frame);
     const auto* owner = LocalPlayer();
     using InParachute = bool(__thiscall*)(const void*);
-    if (owner && Field<const void*>(owner, 0x48C) && reinterpret_cast<InParachute>(image + kInParachute)(owner))
+    if (!owner || !Field<const void*>(owner, 0x48C) || !reinterpret_cast<InParachute>(image + kInParachute)(owner))
+        return;
+    fallActivity = GetTickCount();
+    if (speedBasedEntry)
     {
         AcquireSRWLockExclusive(&dropLock);
         canopyOwner = owner;
@@ -512,7 +525,7 @@ void RecoverCanopyDrop()
     ReleaseSRWLockExclusive(&dropLock);
     const auto setState = Field<SetState>(image, kStateSlot);
     static thread_local DWORD lastReport{};
-    if (logging && !direct && !cleared && now - lastReport > 750)
+    if (fallingLog.Enabled() && !direct && !cleared && now - lastReport > 750)
     {
         Log("Freefall state %08X without recent clearance. Canopy observed %d, age %lu ms.\n",
             state, observed, age);
@@ -528,11 +541,12 @@ void RecoverCanopyDrop()
 
 void __fastcall ObserveFreefallCamera(void* camera, void*, void* frame)
 {
+    fallActivity = GetTickCount();
     if (cameraEnabled)
         UpdateFreefallCamera(camera, nullptr, frame);
     else
         reinterpret_cast<UpdateCamera>(image + kUpdateCamera)(camera, frame);
-    if (speedEntryInstalled.load())
+    if (speedBasedEntry)
         RecoverCanopyDrop();
 }
 
@@ -553,26 +567,26 @@ struct Hook
     DWORD slot;
     DWORD original;
     void* replacement;
-    bool enabled;
     DWORD protection = 0;
 };
 
-bool Install(bool speedBased, bool camera)
+/// Swaps every vtable slot after checking all of them against the stock executable.
+/// <remarks>Each hook passes through to stock while its setting is off.</remarks>
+bool Install()
 {
-    cameraEnabled = camera;
     Hook hooks[] = {
-        {kParachuteCameraSlot, kUpdateParachuteCamera, reinterpret_cast<void*>(&UpdateParachuteCamera), speedBased},
-        {kCameraSlot, kUpdateCamera, reinterpret_cast<void*>(&ObserveFreefallCamera), camera || speedBased},
-        {kRayFanSlot, kCheckRayFan, reinterpret_cast<void*>(&CheckRayFan), speedBased},
-        {kSeaLevelSlot, kCheckSeaLevel, reinterpret_cast<void*>(&CheckSeaLevel), speedBased},
-        {kForwardFanSlot, kCheckForwardFan, reinterpret_cast<void*>(&CheckForwardFan), speedBased},
-        {kRaySlot, kCheckRay, reinterpret_cast<void*>(&CheckRay), speedBased},
-        {kFallDamageSlot, kCheckFallDamage, reinterpret_cast<void*>(&CheckFallDamage), speedBased},
+        {kParachuteCameraSlot, kUpdateParachuteCamera, reinterpret_cast<void*>(&UpdateParachuteCamera)},
+        {kCameraSlot, kUpdateCamera, reinterpret_cast<void*>(&ObserveFreefallCamera)},
+        {kRayFanSlot, kCheckRayFan, reinterpret_cast<void*>(&CheckRayFan)},
+        {kSeaLevelSlot, kCheckSeaLevel, reinterpret_cast<void*>(&CheckSeaLevel)},
+        {kForwardFanSlot, kCheckForwardFan, reinterpret_cast<void*>(&CheckForwardFan)},
+        {kRaySlot, kCheckRay, reinterpret_cast<void*>(&CheckRay)},
+        {kFallDamageSlot, kCheckFallDamage, reinterpret_cast<void*>(&CheckFallDamage)},
     };
 
     for (const auto& hook : hooks)
     {
-        if (hook.enabled && Field<const BYTE*>(image, hook.slot) != image + hook.original)
+        if (Field<const BYTE*>(image, hook.slot) != image + hook.original)
         {
             Log("The hook at RVA %08lX does not match the stock executable.\n", hook.slot);
             return false;
@@ -582,7 +596,7 @@ bool Install(bool speedBased, bool camera)
     bool writable = true;
     for (auto& hook : hooks)
     {
-        if (hook.enabled && !VirtualProtect(image + hook.slot, sizeof(void*), PAGE_READWRITE, &hook.protection))
+        if (!VirtualProtect(image + hook.slot, sizeof(void*), PAGE_READWRITE, &hook.protection))
         {
             Log("Could not change page protection at RVA %08lX.\n", hook.slot);
             writable = false;
@@ -593,10 +607,7 @@ bool Install(bool speedBased, bool camera)
     if (writable)
     {
         for (const auto& hook : hooks)
-        {
-            if (hook.enabled)
-                InterlockedExchangePointer(reinterpret_cast<void* volatile*>(image + hook.slot), hook.replacement);
-        }
+            InterlockedExchangePointer(reinterpret_cast<void* volatile*>(image + hook.slot), hook.replacement);
     }
 
     for (int index = ARRAYSIZE(hooks) - 1; index >= 0; --index)
@@ -608,11 +619,109 @@ bool Install(bool speedBased, bool camera)
     }
     return writable;
 }
+
+struct Settings
+{
+    bool speedBased = true;
+    bool grace = true;
+    bool camera = true;
+    bool logging = false;
+    float entrySpeed = kDefaultEntrySpeed;
+    DWORD minimumTime = 1000;
+    float minimumDrop = 4.0f;
+    float impactTime = 1.0f;
+};
+
+float ReadFloat(const wchar_t* ini, const wchar_t* key, const wchar_t* fallback, float low, float high, bool& valid)
+{
+    wchar_t value[32];
+    GetPrivateProfileStringW(L"Falling", key, fallback, value, ARRAYSIZE(value), ini);
+    wchar_t* end;
+    const float number = std::wcstof(value, &end);
+    valid = end != value && !*end && std::isfinite(number) && number >= low && number <= high;
+    return number;
+}
+
+Settings ReadSettings(const wchar_t* ini)
+{
+    Settings settings;
+    settings.logging = jc2::logging::Enabled(ini, L"Falling");
+    settings.speedBased = GetPrivateProfileIntW(L"Falling", L"SpeedBasedEntry", 1, ini) != 0;
+    settings.grace = GetPrivateProfileIntW(L"Falling", L"GroundGrace", 1, ini) != 0;
+    settings.camera = GetPrivateProfileIntW(L"Falling", L"FreefallCamera", 1, ini) != 0;
+    bool valid;
+    const float speed = ReadFloat(ini, L"EntrySpeed", L"10", 0.0f, 1000.0f, valid);
+    if (valid && speed > 0.0f)
+        settings.entrySpeed = speed;
+    else
+        Log("Invalid EntrySpeed. Using %.2f m/s.\n", settings.entrySpeed);
+    const auto delay = GetPrivateProfileIntW(L"Falling", L"MinimumTimeMs", 1000, ini);
+    if (delay <= 5000)
+        settings.minimumTime = delay;
+    const float distance = ReadFloat(ini, L"MinimumDrop", L"4", 0.0f, 100.0f, valid);
+    if (valid)
+        settings.minimumDrop = distance;
+    const float seconds = ReadFloat(ini, L"ImpactTime", L"1", 0.0f, 10.0f, valid);
+    if (valid)
+        settings.impactTime = seconds;
+    return settings;
+}
+
+/// <returns>True when any value changed.</returns>
+bool StoreSettings(const Settings& settings)
+{
+    bool changed = fallingLog.Enabled() != settings.logging;
+    fallingLog.Enable(settings.logging);
+    const bool speedChanged = speedBasedEntry.exchange(settings.speedBased) != settings.speedBased;
+    if (speedChanged)
+        ResetDrop();
+    changed |= speedChanged;
+    changed |= groundGrace.exchange(settings.grace) != settings.grace;
+    changed |= cameraEnabled.exchange(settings.camera) != settings.camera;
+    changed |= entrySpeed.exchange(settings.entrySpeed) != settings.entrySpeed;
+    changed |= minimumTime.exchange(settings.minimumTime) != settings.minimumTime;
+    changed |= minimumDrop.exchange(settings.minimumDrop) != settings.minimumDrop;
+    changed |= impactTime.exchange(settings.impactTime) != settings.impactTime;
+    return changed;
+}
+
+bool Falling()
+{
+    const DWORD now = GetTickCount();
+    AcquireSRWLockShared(&dropLock);
+    const bool upright = drop.owner && now - drop.last <= 500;
+    ReleaseSRWLockShared(&dropLock);
+    return upright || now - fallActivity.load() <= 500;
+}
+
+/// Applies settings saved in the Mods menu once Rico is not falling, skydiving or under a canopy.
+/// <remarks>Worker poll. The only caller of liveSettings.Changed.</remarks>
+bool __cdecl RefreshSettings()
+{
+    static bool deferred;
+    settingsPending |= liveSettings.Changed();
+    if (!settingsPending)
+        return true;
+    if (Falling())
+    {
+        if (!deferred)
+            Log("Saved settings will apply once Rico lands.\n");
+        deferred = true;
+        return true;
+    }
+    settingsPending = false;
+    deferred = false;
+    if (StoreSettings(ReadSettings(settingsPath)))
+        Log("Applied saved settings: speed-based entry %d at %.2f m/s, upright %lu ms, drop %.2f m, impact %.2f s, "
+            "ground grace %d, freefall camera %d.\n", speedBasedEntry.load(), entrySpeed.load(), minimumTime.load(),
+            minimumDrop.load(), impactTime.load(), groundGrace.load(), cameraEnabled.load());
+    return true;
+}
 }
 
 static void ResumeUprightFall(const BYTE* owner, EntryRoute route)
 {
-    if (!speedEntryInstalled.load() || !owner || owner != LocalPlayer() || !Field<const void*>(owner, 0x48C))
+    if (!hooksInstalled || !speedBasedEntry || !owner || owner != LocalPlayer() || !Field<const void*>(owner, 0x48C))
         return;
 
     const unsigned state = *reinterpret_cast<ReadState>(image + kReadState)(owner, 0);
@@ -634,7 +743,7 @@ static void ResumeUprightFall(const BYTE* owner, EntryRoute route)
 
     const float speed = DownwardSpeed(owner);
     const auto setState = Field<SetState>(image, kStateSlot);
-    if (std::isfinite(speed) && speed < std::max(kLandingSpeed, entrySpeed) &&
+    if (std::isfinite(speed) && speed < std::max(kLandingSpeed, entrySpeed.load()) &&
         setState == reinterpret_cast<SetState>(image + kSetState))
     {
         ResetDrop();
@@ -676,36 +785,10 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     std::wmemcpy(logPath, iniPath, directoryLength);
     std::wmemcpy(logPath + directoryLength, logName, ARRAYSIZE(logName));
-    if (!jc2::GameSettingsPath(iniPath, "jc2.falling-control", configName))
+    if (!jc2::GameSettingsPath(iniPath, "jc2.falling-control", configName) || wcscpy_s(settingsPath, iniPath) != 0)
         return;
-    logging = jc2::logging::Enabled(iniPath, L"Falling");
-    if (logging)
-        DeleteFileW(logPath);
-
-    static const bool speedBased = GetPrivateProfileIntW(L"Falling", L"SpeedBasedEntry", 1, iniPath) != 0;
-    groundGrace = GetPrivateProfileIntW(L"Falling", L"GroundGrace", 1, iniPath) != 0;
-    static const bool camera = GetPrivateProfileIntW(L"Falling", L"FreefallCamera", 1, iniPath) != 0;
-    wchar_t value[32];
-    GetPrivateProfileStringW(L"Falling", L"EntrySpeed", L"10", value, ARRAYSIZE(value), iniPath);
-    wchar_t* end;
-    const float configuredSpeed = std::wcstof(value, &end);
-    if (end != value && !*end && std::isfinite(configuredSpeed) && configuredSpeed > 0.0f)
-        entrySpeed = configuredSpeed;
-    else
-        Log("Invalid EntrySpeed. Using %.2f m/s.\n", entrySpeed);
-
-    const auto delay = GetPrivateProfileIntW(L"Falling", L"MinimumTimeMs", 1000, iniPath);
-    if (delay <= 5000)
-        minimumTime = delay;
-    GetPrivateProfileStringW(L"Falling", L"MinimumDrop", L"4", value, ARRAYSIZE(value), iniPath);
-    const float distance = std::wcstof(value, &end);
-    if (end != value && !*end && std::isfinite(distance) && distance >= 0 && distance <= 100)
-        minimumDrop = distance;
-
-    GetPrivateProfileStringW(L"Falling", L"ImpactTime", L"1", value, ARRAYSIZE(value), iniPath);
-    const float seconds = std::wcstof(value, &end);
-    if (end != value && !*end && std::isfinite(seconds) && seconds >= 0 && seconds <= 10)
-        impactTime = seconds;
+    fallingLog.Begin(logPath, jc2::logging::Enabled(settingsPath, L"Falling"));
+    StoreSettings(ReadSettings(settingsPath));
 
     image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     if (!SupportedImage())
@@ -715,12 +798,16 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
 
     jc2::QueueStartup("FallingControl::Install", [] {
-        if (!Install(speedBased, camera))
+        if (!Install())
             return false;
-        speedEntryInstalled.store(speedBased);
-        Log("Upright guards: %lu ms, %.2f m drop, %.2f s to impact.\n", minimumTime, minimumDrop, impactTime);
+        hooksInstalled.store(true);
+        Log("Upright guards: %lu ms, %.2f m drop, %.2f s to impact.\n", minimumTime.load(), minimumDrop.load(),
+            impactTime.load());
         Log("Falling Control " JC2_FALLING_VERSION " initialized. Speed-based entry %s at %.2f m/s. Freefall camera %s.\n",
-            speedBased ? "on" : "off", entrySpeed, camera ? "on" : "off");
+            speedBasedEntry ? "on" : "off", entrySpeed.load(), cameraEnabled ? "on" : "off");
+        const auto schedule = jc2::WorkerScheduler();
+        if (!schedule || !schedule("FallingControl::Settings", RefreshSettings, 1000))
+            Log("Could not schedule the settings refresh. Saved settings apply after a restart.\n");
         return true;
-    }, logging ? logPath : nullptr);
+    }, fallingLog.Enabled() ? logPath : nullptr);
 }

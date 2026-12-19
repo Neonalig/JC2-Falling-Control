@@ -1,4 +1,5 @@
 #include <initializer_list>
+#include <share.h>
 #include "../src/Plugin.cpp"
 
 namespace
@@ -107,7 +108,6 @@ void Require(bool pass, const char* message)
 
 int main()
 {
-    logging = false;
     image = static_cast<BYTE*>(VirtualAlloc(nullptr, kImageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     Require(image != nullptr, "allocate synthetic image");
     DWORD old;
@@ -141,13 +141,11 @@ int main()
     Field<float>(owner, 0xE8) = 100.0f;
     Field<BYTE*>(context, 0x10) = owner;
 
-    Require(Install(false, false) && Field<BYTE*>(image, kRayFanSlot) == image + kCheckRayFan,
-            "disabled settings leave original slot");
     Require(VirtualProtect(image + kSeaLevelSlot, sizeof(void*), PAGE_READONLY, &old) != FALSE,
             "protect sea slot");
     Require(VirtualProtect(image + kRayFanSlot, sizeof(void*), PAGE_READONLY, &old) != FALSE,
             "protect camera and ray slots");
-    Require(Install(true, true), "install hooks");
+    Require(Install(), "install hooks");
     MEMORY_BASIC_INFORMATION region{};
     VirtualQuery(image + kCameraSlot, &region, sizeof(region));
     Require(region.Protect == PAGE_READONLY, "restore protection on shared camera and ray page");
@@ -262,7 +260,7 @@ int main()
     currentState = 18;
     JC2ResumeUprightFall(owner);
     Require(forcedState == 0, "disabled speed mode leaves Wingsuit fold native");
-    speedEntryInstalled.store(true);
+    hooksInstalled.store(true);
     cameraEnabled = false;
     Jump(kUpdateCamera, reinterpret_cast<void*>(&StockCamera));
     Field<UpdateCamera>(image, kParachuteCameraSlot)(nullptr, nullptr);
@@ -333,11 +331,11 @@ int main()
         Require(basis.rows[3][0] == 37.0f, "camera smoothing preserves translation");
     }
 
-    Require(!logging, "logging starts disabled");
+    Require(!fallingLog.Enabled(), "logging starts disabled");
     wchar_t tempPath[MAX_PATH]{};
     Require(GetCurrentDirectoryW(ARRAYSIZE(tempPath), tempPath) < ARRAYSIZE(tempPath), "resolve log directory");
     Require(GetTempFileNameW(tempPath, L"fct", 0, logPath) != 0, "create isolated log");
-    logging = true;
+    Require(fallingLog.Begin(logPath, true), "start diagnostics");
     y = -1.0f;
     for (int sample = 0; sample < 5; ++sample)
     {
@@ -347,15 +345,16 @@ int main()
     y = -16.1f;
     ReadyForSkydive(owner, context, EntryRoute::Fall);
     FILE* file = nullptr;
-    Require(_wfopen_s(&file, logPath, L"r") == 0, "read diagnostics");
+    file = _wfsopen(logPath, L"r", _SH_DENYNO);
+    Require(file != nullptr, "read diagnostics");
     char line[256];
     Require(std::fgets(line, sizeof(line), file) && std::strstr(line, "Jump: upright"), "report jump route");
     Require(std::fgets(line, sizeof(line), file) && std::strstr(line, "Fall: upright"), "report fall route");
     Require(std::fgets(line, sizeof(line), file) && std::strstr(line, "Fall: skydive"), "report threshold crossing");
     Require(!std::fgets(line, sizeof(line), file), "alternating routes should not flood the log");
     std::fclose(file);
+    fallingLog.Enable(false);
     DeleteFileW(logPath);
-    logging = false;
     Jump(kCheckRay, reinterpret_cast<void*>(&GroundRay));
     const auto heavy = Field<CheckCondition>(image, kFallDamageSlot);
     currentState = Field<unsigned>(image, 0xD9670C);
@@ -388,6 +387,24 @@ int main()
     Require(!heavy(condition, context), "upright jump landing");
     Field<BYTE*>(context, 0x10) = other;
     Require(heavy(condition, context), "preserve NPC impacts");
+
+    Field<BYTE*>(context, 0x10) = owner;
+    speedBasedEntry = false;
+    Require(heavy(condition, context), "disabled speed entry keeps stock landing damage");
+    Field<float>(condition, 0x18) = 30.0f;
+    Field<float>(condition, 0x20) = 1.5f;
+    Field<float>(condition, 0x24) = 0.0f;
+    Field<BYTE>(condition, 0x28) = 0;
+    Field<int>(condition, 0x2C) = 5;
+    const int stockCalls = nativeCalls;
+    y = -30.0f;
+    Require(!ray(condition, context) && nativeCalls == stockCalls + 1, "disabled speed entry uses stock clearance");
+    currentState = 18;
+    forcedState = 0;
+    y = -1.0f;
+    JC2ResumeUprightFall(owner);
+    Require(!forcedState, "disabled speed entry leaves Wingsuit fold native");
+    speedBasedEntry = true;
     VirtualFree(image, 0, MEM_RELEASE);
     std::puts("Falling Control hook smoke tests passed.");
 }
