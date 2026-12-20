@@ -4,7 +4,7 @@
   "name": "Falling Control",
   "section": "Falling",
   "legacy": "JC2FallingControl.ini",
-  "asi": "JC2FallingControl.asi",
+  "asi": "FallingControl.asi",
   "frameworkVersion": "0.11.0",
   "settings": [
     {"key":"SpeedBasedEntry","label":"Speed-Based Entry","default":"1","description":"Choose what triggers entry from upright falling to freefall.","group":"Freefall","choices":[{"value":"1","label":"Enabled","chip":"Recommended","description":"Require downward speed, upright time and drop distance. Parachute releases and ladder drops start feet-first."},{"value":"0","label":"Disabled","chip":"Vanilla","description":"Use the retail clearance and above-water checks."}],"apply":"resume"},

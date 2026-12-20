@@ -2,8 +2,8 @@
 
 Install Asset Composition 0.11.0 or later. Open **Mods** in the main or pause menu, choose this mod and accept changes. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
 
-1. Exit Just Cause 2 and install JC2 Asset Composition 0.11.0 or later.
-2. Install the ZIP in Vortex or copy the ASI and JC2AssetComposition folder beside `JustCause2.exe`. For manual installation, you can skip the `fomod` folder. Use a Win32 ASI loader that calls `InitializeASI`.
+1. Exit Just Cause 2 and install Asset Composition 0.11.0 or later.
+2. Install the ZIP in Vortex or copy the ASI and AssetComposition folder beside `JustCause2.exe`. For manual installation, you can skip the `fomod` folder. Use a Win32 ASI loader that calls `InitializeASI`.
 3. Start the game.
 
 Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and its settings descriptor to uninstall.
@@ -17,7 +17,7 @@ Supports the Win32 Steam executable 1.0.0.2. Remove the ASI and its settings des
 - `MinimumDrop=4` sets the minimum vertical drop from the peak of the current fall (0-100 metres). Set either minimum to 0 to disable that check.
 - `GroundGrace=1` keeps Rico upright within 3 metres of ground until 4 m/s above the threshold. Set `0` to disable this extra margin. Landing damage uses at least 16 m/s regardless of entry speed.
 - `FreefallCamera=1` enables full horizontal orbit, smooths automatic heading changes, and removes automatic pitch and recentering. Set `0` for the stock camera.
-- `Logging=0` is the default. Set `1` to record entry decisions and camera turns in `JC2FallingControl.log`. Each launch with logging enabled starts a new log. Enabling it mid-session appends. A `Chained to it` line names a hook another mod placed first. Both mods keep running.
+- `Logging=0` is the default. Set `1` to record entry decisions and camera turns in `FallingControl.log`. Each launch with logging enabled starts a new log. Enabling it mid-session appends. A `Chained to it` line names a hook another mod placed first. Both mods keep running.
 
 Saved changes apply within a second of resuming. A change saved mid-fall waits until Rico lands. Edits made directly to the INI apply after a restart.
 
@@ -32,7 +32,7 @@ Saved changes apply within a second of resuming. A change saved mid-fall waits u
 5. With Independent Tether 2.0.21 or newer, cancel a roof grapple. Check the upright drop and landing, then repeat over a long drop.
 6. For a side-by-side comparison, disable Speed-Based Entry and Freefall Camera in the Mods menu without restarting. Check that long drops and parachute cuts use stock entry and the camera recenters. Enable both again and repeat test 1.
 7. Open the pause menu during a long fall, set Entry Speed to 25 and resume. Check that the current fall finishes normally, then that the next drop needs more speed before freefall. With Diagnostic Logging on, the log reports `Applied saved settings` after landing.
-8. Enable Diagnostic Logging in the Mods menu mid-session and check that `JC2FallingControl.log` starts recording without a restart.
+8. Enable Diagnostic Logging in the Mods menu mid-session and check that `FallingControl.log` starts recording without a restart.
 9. Cut the parachute high over land and fire the grapple at a wall or the ground within the first second of the fall. Check that the hook attaches and the wire reels Rico in. With Diagnostic Logging on, the log reports `Holding the skydive while a grapple shot is in flight` and then `Released the skydive hold`. Repeat with a shot fired just as Rico starts turning into a skydive. The log reports `Returned to an upright fall` and the wire still attaches.
 
 Save the log before restarting if a test fails.

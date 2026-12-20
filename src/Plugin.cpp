@@ -865,7 +865,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     const auto* separator = std::wcsrchr(iniPath, L'\\');
     constexpr wchar_t configName[] = L"JC2FallingControl.ini";
-    constexpr wchar_t logName[] = L"JC2FallingControl.log";
+    constexpr wchar_t logName[] = L"FallingControl.log";
     if (!separator)
         return;
 

@@ -1,7 +1,6 @@
 {
-  "package": "JC2FallingControl",
   "requires": {
-    "JC2 Asset Composition": ">=0.7.15"
+    "Asset Composition": ">=0.27.3"
   },
   "category": "Movement",
   "description": "Set the speed at which Rico enters freefall and unlock full camera rotation during a fall.",

@@ -1,22 +1,22 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2FallingControl VERSION 1.0.21 LANGUAGES CXX)
+project(FallingControl VERSION 1.0.22 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_library(JC2FallingControl MODULE src/Plugin.cpp)
-set(JC2_COMPOSITION_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../Asset Composition/sdk" CACHE PATH "JC2 Asset Composition SDK")
+add_library(FallingControl MODULE src/Plugin.cpp)
+set(JC2_COMPOSITION_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../Asset Composition/sdk" CACHE PATH "Asset Composition SDK")
 include("${JC2_COMPOSITION_SDK}/JC2Logging.cmake")
-target_link_options(JC2FallingControl PRIVATE "/PDBALTPATH:JC2FallingControl.pdb")
-target_compile_features(JC2FallingControl PRIVATE cxx_std_17)
-target_compile_options(JC2FallingControl PRIVATE /W4 /WX /permissive-)
-target_compile_definitions(JC2FallingControl PRIVATE
+target_link_options(FallingControl PRIVATE "/PDBALTPATH:FallingControl.pdb")
+target_compile_features(FallingControl PRIVATE cxx_std_17)
+target_compile_options(FallingControl PRIVATE /W4 /WX /permissive-)
+target_compile_definitions(FallingControl PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX JC2_FALLING_VERSION="${PROJECT_VERSION}")
-set_target_properties(JC2FallingControl PROPERTIES SUFFIX ".asi")
-install(TARGETS JC2FallingControl LIBRARY DESTINATION .)
-install(FILES LICENSE DESTINATION . RENAME JC2FallingControl-License.txt)
+set_target_properties(FallingControl PROPERTIES SUFFIX ".asi")
+install(TARGETS FallingControl LIBRARY DESTINATION .)
+install(FILES LICENSE DESTINATION . RENAME FallingControl-License.txt)
 
 include(CTest)
 if(BUILD_TESTING)
