@@ -25,7 +25,6 @@ constexpr DWORD kCheckSeaLevel = 0x19A1E0;
 constexpr DWORD kCheckForwardFan = 0x399600;
 constexpr DWORD kCheckRay = 0x3CAA40;
 constexpr DWORD kReadState = 0x3F5240;
-constexpr DWORD kSetState = 0x214D30;
 constexpr DWORD kStateSlot = 0xA560A8;
 constexpr DWORD kUprightFall = 0xD968B0;
 constexpr DWORD kJumpToFall = 0xD97030;
@@ -609,7 +608,7 @@ void RecoverCanopyDrop()
             state, observed, age);
     }
     lastReport = now;
-    if (direct && setState == reinterpret_cast<SetState>(image + kSetState))
+    if (direct)
     {
         ResetDrop();
         setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
@@ -631,7 +630,7 @@ void ResumeForGrappleShot()
     const bool inFlight = shot.owner == owner && GetTickCount() - shot.seen <= 250 && shot.inFlight;
     ReleaseSRWLockShared(&shotLock);
     const auto setState = Field<SetState>(image, kStateSlot);
-    if (!inFlight || setState != reinterpret_cast<SetState>(image + kSetState))
+    if (!inFlight)
         return;
     setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
     Log("Returned to an upright fall from state %08X while a grapple shot is in flight.\n", state);
@@ -833,8 +832,7 @@ static void ResumeUprightFall(const BYTE* owner, EntryRoute route)
 
     const float speed = DownwardSpeed(owner);
     const auto setState = Field<SetState>(image, kStateSlot);
-    if (std::isfinite(speed) && speed < std::max(kLandingSpeed, entrySpeed.load()) &&
-        setState == reinterpret_cast<SetState>(image + kSetState))
+    if (std::isfinite(speed) && speed < std::max(kLandingSpeed, entrySpeed.load()))
     {
         ResetDrop();
         setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));

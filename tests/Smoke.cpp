@@ -4,6 +4,7 @@
 
 namespace
 {
+constexpr DWORD kSetState = 0x214D30;
 BYTE owner[0x490];
 BYTE other[0x200];
 BYTE manager[0x3600];
