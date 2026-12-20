@@ -40,6 +40,13 @@ bool __fastcall GroundRay(const void* ray, void*, const void* source)
 
 bool __fastcall Heavy(const void*, void*, const void*) { return true; }
 
+int otherModCalls;
+bool __fastcall OtherModFallDamage(const void*, void*, const void*)
+{
+    ++otherModCalls;
+    return true;
+}
+
 const unsigned* __fastcall NativeReadState(const void* character, void*, unsigned layer)
 {
     Require(character == owner && layer == 0, "read local movement state");
@@ -125,7 +132,7 @@ int main()
     Jump(kCheckForwardFan, reinterpret_cast<void*>(&NativeCondition));
     Jump(kCheckRay, reinterpret_cast<void*>(&NativeCondition));
     Jump(kCheckFallDamage, reinterpret_cast<void*>(&Heavy));
-    Field<BYTE*>(image, kFallDamageSlot) = image + kCheckFallDamage;
+    Field<BYTE*>(image, kFallDamageSlot) = reinterpret_cast<BYTE*>(&OtherModFallDamage);
     Jump(kReadState, reinterpret_cast<void*>(&NativeReadState));
     Jump(kSetState, reinterpret_cast<void*>(&NativeSetState));
     Field<BYTE*>(image, kCameraSlot) = image + kUpdateCamera;
@@ -146,6 +153,9 @@ int main()
     Require(VirtualProtect(image + kRayFanSlot, sizeof(void*), PAGE_READONLY, &old) != FALSE,
             "protect camera and ray slots");
     Require(Install(), "install hooks");
+    Require(next[RayHook] == image + kCheckRay && next[FallDamageHook] == reinterpret_cast<void*>(&OtherModFallDamage),
+            "chain to the hook another mod placed first");
+    Require(CheckNative(FallDamageHook, nullptr, context) && otherModCalls == 1, "forward to the chained hook");
     MEMORY_BASIC_INFORMATION region{};
     VirtualQuery(image + kCameraSlot, &region, sizeof(region));
     Require(region.Protect == PAGE_READONLY, "restore protection on shared camera and ray page");

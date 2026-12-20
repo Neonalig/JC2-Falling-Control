@@ -15,7 +15,6 @@
 
 namespace
 {
-constexpr DWORD kTimestamp = 0x4C1B5791;
 constexpr DWORD kImageSize = 0x10D2000;
 constexpr DWORD kPlayerManager = 0xD8FB24;
 constexpr DWORD kPlayerVtable = 0xAB881C;
@@ -109,9 +108,17 @@ const BYTE* LocalPlayer()
                    Field<float>(owner, 0xE8) > 0.0f ? owner : nullptr;
 }
 
-bool CheckNative(DWORD address, const void* condition, const void* context)
+/// Hooked vtable slots, in the order Install swaps them.
+enum HookSlot
 {
-    return reinterpret_cast<CheckCondition>(image + address)(condition, context);
+    ParachuteCameraHook, CameraHook, RayFanHook, SeaLevelHook, ForwardFanHook, RayHook, FallDamageHook, HookCount
+};
+/// Callee each hook forwards to: the stock method, or another mod's hook found in the slot.
+void* next[HookCount]{};
+
+bool CheckNative(HookSlot slot, const void* condition, const void* context)
+{
+    return reinterpret_cast<CheckCondition>(next[slot])(condition, context);
 }
 
 float DownwardSpeed(const BYTE* owner)
@@ -167,7 +174,7 @@ bool GroundWithin(const void* context, float metres)
         BYTE onHit, rotateOffset, rotateDirection;
     };
     const Ray ray = {{}, {0, -1, 0}, {0, 0.5f, 0}, metres + 0.5f, 1, 0, 0};
-    return CheckNative(kCheckRay, &ray, context);
+    return CheckNative(RayHook, &ray, context);
 }
 
 bool GroundGrace(float speed, const void* context, float threshold)
@@ -193,7 +200,7 @@ bool ImpactSoon(float speed, const void* context, const void* seaCondition)
         DWORD check[5];
         std::memcpy(check, seaCondition, sizeof(check));
         Field<float>(check, 8) = distance;
-        return !CheckNative(kCheckSeaLevel, check, context);
+        return !CheckNative(SeaLevelHook, check, context);
     }
     return GroundWithin(context, distance);
 }
@@ -275,7 +282,7 @@ bool IsGrappleDrop(unsigned state)
 
 bool __fastcall CheckFallDamage(const void* condition, void*, const void* context)
 {
-    if (!CheckNative(kCheckFallDamage, condition, context))
+    if (!CheckNative(FallDamageHook, condition, context))
         return false;
     if (!speedBasedEntry)
         return true;
@@ -301,7 +308,7 @@ bool __fastcall CheckFallDamage(const void* condition, void*, const void* contex
 bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
 {
     if (!speedBasedEntry)
-        return CheckNative(kCheckRayFan, condition, context);
+        return CheckNative(RayFanHook, condition, context);
     // These fields distinguish the clearance conditions in Rico's base state machine.
     const float distance = Field<float>(condition, 0x18);
     const float originY = Field<float>(condition, 0x20);
@@ -323,11 +330,11 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
     const bool forwardFan = distance == 3.5f && originY == 1.0f && originZ == 0.0f;
     if ((!entryFan && !forwardFan) || rays != 5 ||
         Field<float>(condition, 0x1C) != 0.0f || Field<BYTE>(condition, 0x28) != 0)
-        return CheckNative(kCheckRayFan, condition, context);
+        return CheckNative(RayFanHook, condition, context);
 
     const auto* owner = ConditionPlayer(context);
     if (!owner)
-        return CheckNative(kCheckRayFan, condition, context);
+        return CheckNative(RayFanHook, condition, context);
 
     return forwardFan || ReadyForSkydive(owner, context, originZ == 0.0f ? EntryRoute::Fall : EntryRoute::Jump);
 }
@@ -335,7 +342,7 @@ bool __fastcall CheckRayFan(const void* condition, void*, const void* context)
 bool __fastcall CheckForwardFan(const void* condition, void*, const void* context)
 {
     if (!speedBasedEntry)
-        return CheckNative(kCheckForwardFan, condition, context);
+        return CheckNative(ForwardFanHook, condition, context);
     // Seed S_FALL on release. Its normal update owns the speed check and skydive transition.
     const float distance = Field<float>(condition, 0x08);
     if (Field<int>(condition, 0x10) == 10 && (distance == 30.0f || distance == 60.0f))
@@ -354,7 +361,7 @@ bool __fastcall CheckForwardFan(const void* condition, void*, const void* contex
                 return false;
         }
     }
-    return CheckNative(kCheckForwardFan, condition, context);
+    return CheckNative(ForwardFanHook, condition, context);
 }
 
 bool __fastcall CheckRay(const void* condition, void*, const void* context)
@@ -366,7 +373,7 @@ bool __fastcall CheckRay(const void* condition, void*, const void* context)
         if (ConditionPlayer(context))
             return false;
     }
-    return CheckNative(kCheckRay, condition, context);
+    return CheckNative(RayHook, condition, context);
 }
 
 bool __fastcall CheckSeaLevel(const void* condition, void*, const void* context)
@@ -376,7 +383,7 @@ bool __fastcall CheckSeaLevel(const void* condition, void*, const void* context)
         if (const auto* owner = ConditionPlayer(context))
             return ReadyForSkydive(owner, context, EntryRoute::Clearance, condition);
     }
-    return CheckNative(kCheckSeaLevel, condition, context);
+    return CheckNative(SeaLevelHook, condition, context);
 }
 
 struct Basis
@@ -483,12 +490,12 @@ void __fastcall UpdateFreefallCamera(void* camera, void*, void* frame)
     Field<float>(camera, 0x64) = 0.0f;
 
     SmoothCameraHeading(camera, frame);
-    reinterpret_cast<UpdateCamera>(image + kUpdateCamera)(camera, frame);
+    reinterpret_cast<UpdateCamera>(next[CameraHook])(camera, frame);
 }
 
 void __fastcall UpdateParachuteCamera(void* camera, void*, void* frame)
 {
-    reinterpret_cast<UpdateCamera>(image + kUpdateParachuteCamera)(camera, frame);
+    reinterpret_cast<UpdateCamera>(next[ParachuteCameraHook])(camera, frame);
     const auto* owner = LocalPlayer();
     using InParachute = bool(__thiscall*)(const void*);
     if (!owner || !Field<const void*>(owner, 0x48C) || !reinterpret_cast<InParachute>(image + kInParachute)(owner))
@@ -545,21 +552,9 @@ void __fastcall ObserveFreefallCamera(void* camera, void*, void* frame)
     if (cameraEnabled)
         UpdateFreefallCamera(camera, nullptr, frame);
     else
-        reinterpret_cast<UpdateCamera>(image + kUpdateCamera)(camera, frame);
+        reinterpret_cast<UpdateCamera>(next[CameraHook])(camera, frame);
     if (speedBasedEntry)
         RecoverCanopyDrop();
-}
-
-bool SupportedImage()
-{
-    if (!image || Field<WORD>(image, 0) != IMAGE_DOS_SIGNATURE)
-        return false;
-
-    const auto& nt = Field<IMAGE_NT_HEADERS32>(image, Field<DWORD>(image, 0x3C));
-    return nt.Signature == IMAGE_NT_SIGNATURE &&
-           nt.FileHeader.Machine == IMAGE_FILE_MACHINE_I386 &&
-           nt.FileHeader.TimeDateStamp == kTimestamp &&
-           nt.OptionalHeader.SizeOfImage == kImageSize;
 }
 
 struct Hook
@@ -570,8 +565,8 @@ struct Hook
     DWORD protection = 0;
 };
 
-/// Swaps every vtable slot after checking all of them against the stock executable.
-/// <remarks>Each hook passes through to stock while its setting is off.</remarks>
+/// Swaps every vtable slot, forwarding each hook to the method the slot held.
+/// <remarks>Each hook passes through while its setting is off.</remarks>
 bool Install()
 {
     Hook hooks[] = {
@@ -584,13 +579,13 @@ bool Install()
         {kFallDamageSlot, kCheckFallDamage, reinterpret_cast<void*>(&CheckFallDamage)},
     };
 
-    for (const auto& hook : hooks)
+    static_assert(ARRAYSIZE(hooks) == HookCount);
+    for (int index = 0; index < HookCount; ++index)
     {
-        if (Field<const BYTE*>(image, hook.slot) != image + hook.original)
-        {
-            Log("The hook at RVA %08lX does not match the stock executable.\n", hook.slot);
-            return false;
-        }
+        const auto& hook = hooks[index];
+        next[index] = Field<BYTE*>(image, hook.slot);
+        if (next[index] != image + hook.original)
+            Log("The hook at RVA %08lX already leads to %p. Chained to it.\n", hook.slot, next[index]);
     }
 
     bool writable = true;
@@ -791,11 +786,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     StoreSettings(ReadSettings(settingsPath));
 
     image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    if (!SupportedImage())
-    {
-        Log("Unsupported Just Cause 2 executable.\n");
-        return;
-    }
 
     jc2::QueueStartup("FallingControl::Install", [] {
         if (!Install())
