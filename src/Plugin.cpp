@@ -277,6 +277,8 @@ struct GrappleShot
     bool inFlight{};
     /// Tick the current skydive hold started, or 0.
     DWORD held{};
+    /// Tick of the last hold check. A hold not checked for 250 ms ended unobserved.
+    DWORD checked{};
 };
 
 SRWLOCK shotLock = SRWLOCK_INIT;
@@ -311,7 +313,8 @@ bool HoldForGrappleShot(const BYTE* owner)
     AcquireSRWLockExclusive(&shotLock);
     const DWORD now = GetTickCount();
     const bool hold = shot.owner == owner && now - shot.seen <= 250 && shot.inFlight;
-    const DWORD started = shot.held;
+    const DWORD started = now - shot.checked <= 250 ? shot.held : 0;
+    shot.checked = now;
     shot.held = hold ? (started ? started : now) : 0;
     ReleaseSRWLockExclusive(&shotLock);
     const auto* device = !hold && started ? PlayerDevice(owner) : nullptr;
