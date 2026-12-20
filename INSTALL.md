@@ -33,5 +33,6 @@ Saved changes apply within a second of resuming. A change saved mid-fall waits u
 6. For a side-by-side comparison, disable Speed-Based Entry and Freefall Camera in the Mods menu without restarting. Check that long drops and parachute cuts use stock entry and the camera recenters. Enable both again and repeat test 1.
 7. Open the pause menu during a long fall, set Entry Speed to 25 and resume. Check that the current fall finishes normally, then that the next drop needs more speed before freefall. With Diagnostic Logging on, the log reports `Applied saved settings` after landing.
 8. Enable Diagnostic Logging in the Mods menu mid-session and check that `JC2FallingControl.log` starts recording without a restart.
+9. Cut the parachute high over land and fire the grapple at a wall or the ground within the first second of the fall. Check that the hook attaches and the wire reels Rico in. With Diagnostic Logging on, the log reports `Holding the skydive while a grapple shot is in flight` and then `Released the skydive hold`. Repeat with a shot fired just as Rico starts turning into a skydive. The log reports `Returned to an upright fall` and the wire still attaches.
 
 Save the log before restarting if a test fails.

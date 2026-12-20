@@ -40,6 +40,9 @@ constexpr DWORD kRayFanSlot = 0xAB82D0;
 constexpr DWORD kSeaLevelSlot = 0xAB74F8;
 constexpr DWORD kForwardFanSlot = 0xAB7420;
 constexpr DWORD kRaySlot = 0xAB7468;
+constexpr DWORD kCanFireHookSlot = 0xAC3AE4;
+constexpr DWORD kCanFireHook = 0x260720;
+constexpr DWORD kGrappleDeviceVtable = 0xABA968;
 constexpr float kDefaultEntrySpeed = 10.0f;
 constexpr float kLandingSpeed = 16.0f;
 constexpr float kPi = 3.14159265f;
@@ -54,6 +57,7 @@ using UpdateCamera = void(__thiscall*)(void*, void*);
 using ReadVelocity = Velocity*(__thiscall*)(const void*, Velocity*);
 using ReadState = const unsigned*(__thiscall*)(const void*, unsigned);
 using SetState = void(__thiscall*)(void*, const unsigned*);
+using CanFire = bool(__thiscall*)(void*, const void*);
 
 BYTE* image;
 jc2::logging::Live fallingLog;
@@ -111,7 +115,8 @@ const BYTE* LocalPlayer()
 /// Hooked vtable slots, in the order Install swaps them.
 enum HookSlot
 {
-    ParachuteCameraHook, CameraHook, RayFanHook, SeaLevelHook, ForwardFanHook, RayHook, FallDamageHook, HookCount
+    ParachuteCameraHook, CameraHook, RayFanHook, SeaLevelHook, ForwardFanHook, RayHook, FallDamageHook, CanFireHook,
+    HookCount
 };
 /// Callee each hook forwards to: the stock method, or another mod's hook found in the slot.
 void* next[HookCount]{};
@@ -257,6 +262,69 @@ bool PassedGuards(const BYTE* owner)
     return ready;
 }
 
+const BYTE* PlayerDevice(const BYTE* owner)
+{
+    const auto* actions = Field<const BYTE*>(owner, 0x484);
+    const auto* device = actions ? Field<const BYTE*>(actions, 0xD0) : nullptr;
+    return device && Field<const BYTE*>(device, 0) == image + kGrappleDeviceVtable &&
+                   Field<const BYTE*>(device, 0x1F4) == owner ? device : nullptr;
+}
+
+/// Rico's grapple shot as last seen by the fire action's availability query.
+struct GrappleShot
+{
+    const BYTE* owner{};
+    DWORD seen{};
+    bool inFlight{};
+    /// Tick the current skydive hold started, or 0.
+    DWORD held{};
+};
+
+SRWLOCK shotLock = SRWLOCK_INIT;
+GrappleShot shot;
+
+/// Records whether the local player's first grapple shot is still flying without a wire.
+/// <remarks>JC2 queries the fire action for every character on worker threads, every frame.</remarks>
+bool __fastcall ObserveGrappleAction(void* action, void*, const void* character)
+{
+    const bool allowed = reinterpret_cast<CanFire>(next[CanFireHook])(action, character);
+    const auto* owner = LocalPlayer();
+    if (!action || !owner || character != owner + 0xF0)
+        return allowed;
+
+    // Modes 1, 4 and 5 start a shot. Mode 10 waits for the hook to land and create the wire.
+    const unsigned mode = Field<unsigned>(action, 0x38);
+    const auto* device = PlayerDevice(owner);
+    const bool inFlight = Field<BYTE>(action, 0x31) && !Field<BYTE>(action, 0x33) &&
+                          (mode == 1 || mode == 4 || mode == 5 || mode == 10) &&
+                          device && !Field<const void*>(device, 0x128);
+    AcquireSRWLockExclusive(&shotLock);
+    shot.owner = owner;
+    shot.seen = GetTickCount();
+    shot.inFlight = inFlight;
+    ReleaseSRWLockExclusive(&shotLock);
+    return allowed;
+}
+
+/// <returns>True while Rico's grapple shot is in flight and the skydive transition must wait.</returns>
+bool HoldForGrappleShot(const BYTE* owner)
+{
+    AcquireSRWLockExclusive(&shotLock);
+    const DWORD now = GetTickCount();
+    const bool hold = shot.owner == owner && now - shot.seen <= 250 && shot.inFlight;
+    const DWORD started = shot.held;
+    shot.held = hold ? (started ? started : now) : 0;
+    ReleaseSRWLockExclusive(&shotLock);
+    const auto* device = !hold && started ? PlayerDevice(owner) : nullptr;
+    const bool wire = device && Field<const void*>(device, 0x128);
+    if (hold && !started)
+        Log("Holding the skydive while a grapple shot is in flight.\n");
+    else if (!hold && started)
+        Log("Released the skydive hold after %lu ms. %s.\n", now - started,
+            wire ? "The wire attached" : "The shot resolved without a wire");
+    return hold;
+}
+
 bool ReadyForSkydive(const BYTE* owner, const void* context, EntryRoute route, const void* seaCondition = nullptr)
 {
     if (!PassedGuards(owner))
@@ -269,6 +337,9 @@ bool ReadyForSkydive(const BYTE* owner, const void* context, EntryRoute route, c
     }
     const bool grace = GroundGrace(speed, context, entrySpeed);
     const bool ready = !grace && !ImpactSoon(speed, context, seaCondition);
+    // The skydive transition drops a hook still in flight.
+    if (ready && HoldForGrappleShot(owner))
+        return false;
     TraceEntry(speed, grace ? EntryRoute::Ground : ready ? route : EntryRoute::Impact, ready);
     return ready;
 }
@@ -546,6 +617,26 @@ void RecoverCanopyDrop()
     }
 }
 
+/// Returns Rico from S_FALL_TO_SKYDIVE to an upright fall while a grapple shot fired during the animation flies.
+void ResumeForGrappleShot()
+{
+    const auto* owner = LocalPlayer();
+    if (!owner || !Field<const void*>(owner, 0x48C))
+        return;
+    const unsigned state = *reinterpret_cast<ReadState>(image + kReadState)(owner, 0);
+    if (!state || state != Field<unsigned>(image, 0xD965C8))
+        return;
+
+    AcquireSRWLockShared(&shotLock);
+    const bool inFlight = shot.owner == owner && GetTickCount() - shot.seen <= 250 && shot.inFlight;
+    ReleaseSRWLockShared(&shotLock);
+    const auto setState = Field<SetState>(image, kStateSlot);
+    if (!inFlight || setState != reinterpret_cast<SetState>(image + kSetState))
+        return;
+    setState(const_cast<BYTE*>(owner) + 0xF0, &Field<unsigned>(image, kUprightFall));
+    Log("Returned to an upright fall from state %08X while a grapple shot is in flight.\n", state);
+}
+
 void __fastcall ObserveFreefallCamera(void* camera, void*, void* frame)
 {
     fallActivity = GetTickCount();
@@ -554,7 +645,10 @@ void __fastcall ObserveFreefallCamera(void* camera, void*, void* frame)
     else
         reinterpret_cast<UpdateCamera>(next[CameraHook])(camera, frame);
     if (speedBasedEntry)
+    {
         RecoverCanopyDrop();
+        ResumeForGrappleShot();
+    }
 }
 
 struct Hook
@@ -577,6 +671,7 @@ bool Install()
         {kForwardFanSlot, kCheckForwardFan, reinterpret_cast<void*>(&CheckForwardFan)},
         {kRaySlot, kCheckRay, reinterpret_cast<void*>(&CheckRay)},
         {kFallDamageSlot, kCheckFallDamage, reinterpret_cast<void*>(&CheckFallDamage)},
+        {kCanFireHookSlot, kCanFireHook, reinterpret_cast<void*>(&ObserveGrappleAction)},
     };
 
     static_assert(ARRAYSIZE(hooks) == HookCount);

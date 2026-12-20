@@ -6,7 +6,7 @@ Requires JC2 Asset Composition 0.11.0 or later.
 
 Checks for 10 m/s downward speed after 1 second upright and a 4 metre drop. Freefall starts with more than 1 second of estimated airtime left. Parachute releases and ladder drops start feet-first. A supported Wingsuit build can also return to an upright fall after an air-brake fold at low downward speed. Frees horizontal orbit, smooths automatic heading changes, and removes automatic dive and brake pitch.
 
-Short drops retain normal landings. The landing damage check keeps a minimum threshold of 16 m/s. See [installation and test steps](INSTALL.md).
+Skydive entry waits while a grapple shot is in flight. Short drops retain normal landings. The landing damage check keeps a minimum threshold of 16 m/s. See [installation and test steps](INSTALL.md).
 
 - [Find Just Cause 2 mods on Nexus Mods](https://www.nexusmods.com/games/justcause2/mods)
 - [Download Vortex](https://www.nexusmods.com/site/mods/1)

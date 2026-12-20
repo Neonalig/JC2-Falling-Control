@@ -73,6 +73,13 @@ Velocity* __fastcall NativeVelocity(const void* physics, void*, Velocity* veloci
     return velocity;
 }
 
+int canFireCalls;
+bool __fastcall NativeCanFire(void*, void*, const void*)
+{
+    ++canFireCalls;
+    return false;
+}
+
 bool __fastcall InCanopy(const void* character)
 {
     return character == owner;
@@ -119,7 +126,7 @@ int main()
     Require(image != nullptr, "allocate synthetic image");
     DWORD old;
     for (DWORD address : {kUpdateCamera, kCheckRayFan, kCheckSeaLevel, kReadVelocity, kCheckForwardFan, kCheckRay,
-                          kReadState, kSetState, kCheckFallDamage, kUpdateParachuteCamera, kInParachute})
+                          kReadState, kSetState, kCheckFallDamage, kUpdateParachuteCamera, kInParachute, kCanFireHook})
         Require(VirtualProtect(image + address, 16, PAGE_EXECUTE_READWRITE, &old) != FALSE, "authorize stubs");
 
     Jump(kUpdateParachuteCamera, reinterpret_cast<void*>(&StockCamera));
@@ -141,6 +148,8 @@ int main()
     Field<BYTE*>(image, kForwardFanSlot) = image + kCheckForwardFan;
     Field<BYTE*>(image, kRaySlot) = image + kCheckRay;
     Field<BYTE*>(image, kStateSlot) = image + kSetState;
+    Jump(kCanFireHook, reinterpret_cast<void*>(&NativeCanFire));
+    Field<BYTE*>(image, kCanFireHookSlot) = image + kCanFireHook;
     Field<BYTE*>(image, kPlayerManager) = manager;
     Field<BYTE*>(manager, 0x3570) = player;
     Field<BYTE*>(player, 0x48) = owner;
@@ -196,6 +205,56 @@ int main()
     Require(!ReadyForSkydive(owner, context, EntryRoute::Jump), "timer alone cannot start skydive");
     Field<float>(owner, 0x190) = -4;
     Require(ReadyForSkydive(owner, context, EntryRoute::Fall), "speed check opens after both guards");
+
+    BYTE actions[0xD4]{};
+    BYTE device[0x1F8]{};
+    BYTE action[0x5C]{};
+    Field<BYTE*>(owner, 0x484) = actions;
+    Field<BYTE*>(actions, 0xD0) = device;
+    Field<BYTE*>(device, 0) = image + kGrappleDeviceVtable;
+    Field<BYTE*>(device, 0x1F4) = owner;
+    const auto canFire = Field<CanFire>(image, kCanFireHookSlot);
+    Field<BYTE>(action, 0x31) = 1;
+    Field<unsigned>(action, 0x38) = 10;
+    Require(!canFire(action, other + 0xF0) && canFireCalls == 1, "forward grapple queries for other characters");
+    Require(ReadyForSkydive(owner, context, EntryRoute::Fall), "another character's shot leaves skydive open");
+    Require(!canFire(action, owner + 0xF0) && canFireCalls == 2, "forward the local grapple query");
+    Require(!ReadyForSkydive(owner, context, EntryRoute::Fall) && !ReadyForSkydive(owner, context, EntryRoute::Clearance),
+            "hold the skydive while the first shot flies");
+    Require(shot.held != 0, "track the hold");
+    Field<const void*>(device, 0x128) = context;
+    canFire(action, owner + 0xF0);
+    Require(ReadyForSkydive(owner, context, EntryRoute::Fall) && !shot.held, "release the hold once the wire attaches");
+    Field<const void*>(device, 0x128) = nullptr;
+    Field<unsigned>(action, 0x38) = 4;
+    canFire(action, owner + 0xF0);
+    Require(!ReadyForSkydive(owner, context, EntryRoute::Fall), "hold from the frame the shot starts");
+    Field<BYTE>(action, 0x33) = 1;
+    canFire(action, owner + 0xF0);
+    Require(ReadyForSkydive(owner, context, EntryRoute::Fall), "a cancelled shot releases the hold");
+    Field<BYTE>(action, 0x33) = 0;
+    Field<unsigned>(action, 0x38) = 9;
+    canFire(action, owner + 0xF0);
+    Require(ReadyForSkydive(owner, context, EntryRoute::Fall), "a reeling grapple does not hold");
+    Field<unsigned>(action, 0x38) = 10;
+    canFire(action, owner + 0xF0);
+    shot.seen -= 300;
+    Require(ReadyForSkydive(owner, context, EntryRoute::Fall), "a stale query does not hold");
+    Field<const void*>(owner, 0x48C) = context;
+    Field<unsigned>(image, kUprightFall) = 12;
+    currentState = Field<unsigned>(image, 0xD965C8) = 0x143;
+    forcedState = 0;
+    canFire(action, owner + 0xF0);
+    ResumeForGrappleShot();
+    Require(forcedState == 12, "a shot fired during the skydive animation returns Rico upright");
+    Field<BYTE>(action, 0x31) = 0;
+    canFire(action, owner + 0xF0);
+    forcedState = 0;
+    ResumeForGrappleShot();
+    Require(!forcedState, "no shot leaves the skydive animation alone");
+    Field<const void*>(owner, 0x48C) = nullptr;
+    currentState = 0;
+    Field<BYTE*>(owner, 0x484) = nullptr;
     ResetDrop();
     minimumTime = 0;
     minimumDrop = 0;
