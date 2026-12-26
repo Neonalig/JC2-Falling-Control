@@ -35,4 +35,6 @@ Saved changes apply within a second of resuming. A change saved mid-fall waits u
 8. Enable Diagnostic Logging in the Mods menu mid-session and check that `FallingControl.log` starts recording without a restart.
 9. Cut the parachute high over land and fire the grapple at a wall or the ground within the first second of the fall. Check that the hook attaches and the wire reels Rico in. With Diagnostic Logging on, the log reports `Holding the skydive while a grapple shot is in flight` and then `Released the skydive hold`. Repeat with a shot fired just as Rico starts turning into a skydive. The log reports `Returned to an upright fall` and the wire still attaches.
 
+10. Step off a high roof and press Open Parachute while still upright. Check the prompt appears alongside Deploy Wingsuit and the parachute opens on the first press. Repeat after cutting a canopy, then check that a short ground jump has no prompt.
+
 Save the log before restarting if a test fails.

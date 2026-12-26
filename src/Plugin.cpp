@@ -1,6 +1,8 @@
 #include "JC2Settings.h"
 #include <Windows.h>
 #include "JC2Logging.h"
+#include "JC2Gameplay.h"
+#include "JC2Controls.h"
 #include "JC2Startup.h"
 #include "JC2Workers.h"
 
@@ -28,6 +30,10 @@ constexpr DWORD kReadState = 0x3F5240;
 constexpr DWORD kStateSlot = 0xA560A8;
 constexpr DWORD kUprightFall = 0xD968B0;
 constexpr DWORD kJumpToFall = 0xD97030;
+constexpr DWORD kSkydive = 0xD964DC;
+constexpr DWORD kPlayerAimSlot = 0xA4CD68, kPlayerAim = 0x1DF870;
+constexpr DWORD kReadAction = 0x584140, kParachuteInput = 0x34EDD0;
+constexpr unsigned kChuteAction = 0x47;
 constexpr DWORD kFallDamageSlot = 0xAB7330;
 constexpr DWORD kCheckFallDamage = 0x3F84C0;
 constexpr float kSpeedMargin = 4.0f;
@@ -59,6 +65,7 @@ using SetState = void(__thiscall*)(void*, const unsigned*);
 using CanFire = bool(__thiscall*)(void*, const void*);
 
 BYTE* image;
+const jc2::ControlsV1* prompts{};
 jc2::logging::Live fallingLog;
 jc2::LiveSettings liveSettings{"jc2.falling-control"};
 bool settingsPending;
@@ -115,7 +122,7 @@ const BYTE* LocalPlayer()
 enum HookSlot
 {
     ParachuteCameraHook, CameraHook, RayFanHook, SeaLevelHook, ForwardFanHook, RayHook, FallDamageHook, CanFireHook,
-    HookCount
+    PlayerAimHook, HookCount
 };
 /// Callee each hook forwards to: the stock method, or another mod's hook found in the slot.
 void* next[HookCount]{};
@@ -166,7 +173,7 @@ void TraceEntry(float speed, EntryRoute route, bool ready)
     }
 }
 
-bool GroundWithin(const void* context, float metres)
+bool GroundWithin(const void* context, float metres, float lift = 0.5f)
 {
     // The native ray condition takes a world direction and an offset from Rico's feet.
     struct Ray
@@ -177,7 +184,7 @@ bool GroundWithin(const void* context, float metres)
         float distance;
         BYTE onHit, rotateOffset, rotateDirection;
     };
-    const Ray ray = {{}, {0, -1, 0}, {0, 0.5f, 0}, metres + 0.5f, 1, 0, 0};
+    const Ray ray = {{}, {0, -1, 0}, {0, lift, 0}, metres + lift, 1, 0, 0};
     return CheckNative(RayHook, &ray, context);
 }
 
@@ -653,6 +660,78 @@ void __fastcall ObserveFreefallCamera(void* camera, void*, void* frame)
     }
 }
 
+bool UprightAir(unsigned state)
+{
+    return state && (state == Field<unsigned>(image, kUprightFall) ||
+        state == Field<unsigned>(image, kJumpToFall) || IsGrappleDrop(state) ||
+        state == Field<unsigned>(image, 0xD966D8) || // S_JUMP_FLIGHT_STANDING
+        state == Field<unsigned>(image, 0xD9662C));  // S_JUMP_FLIGHT_SPRINT_FORWARD
+}
+
+bool ClearToOpen(const BYTE* owner)
+{
+    const auto* physics = Field<const BYTE*>(owner, 0x230);
+    const auto* havok = physics ? Field<const BYTE*>(physics, 0x84) : nullptr;
+    const auto state = havok ? Field<unsigned>(havok, 0x10) : 0;
+    if ((state != 1 && state != 2 && state != 4) || !Field<const void*>(image, 0xD8FFF4))
+        return false;
+    // The ray condition reads only the owner from the condition context.
+    const BYTE* context[]{nullptr, nullptr, nullptr, nullptr, owner};
+    return !GroundWithin(context, 5.0f, 0.9f);
+}
+
+void __fastcall UpdatePlayerAim(void* controller, void*)
+{
+    using Aim = void(__thiscall*)(void*);
+    reinterpret_cast<Aim>(next[PlayerAimHook])(controller);
+    if (!speedBasedEntry || !jc2::ReadGameplayState(image).Active())
+        return;
+    const auto* owner = LocalPlayer();
+    if (!owner || Field<const BYTE*>(controller, 0x40) != owner || !owner[0x47C] ||
+        !Field<const void*>(owner, 0x48C))
+        return;
+    const auto readState = reinterpret_cast<ReadState>(image + kReadState);
+    const auto state = *readState(owner, 0);
+    if (!UprightAir(state))
+        return;
+
+    const auto* actions = Field<const BYTE*>(owner, 0x484);
+    const auto* canopy = actions ? Field<const BYTE*>(actions, 0xCC) : nullptr;
+    const auto* controls = Field<const BYTE*>(owner, 0xA34);
+    const auto* binding = Field<const BYTE*>(controller, 0x180);
+    auto* input = binding ? Field<void*>(binding, 4) : nullptr;
+    using Open = bool(__thiscall*)(const BYTE*);
+    if (!canopy || !controls || !Field<const void*>(controls, 0x170) || !input ||
+        Field<Open>(Field<const void*>(canopy, 0), 0x24)(canopy) || !ClearToOpen(owner))
+        return;
+
+    using Action = const BYTE*(__thiscall*)(void*, unsigned);
+    const auto read = reinterpret_cast<Action>(image + kReadAction);
+    const auto* button = read(input, kChuteAction);
+    if (!button || button == read(input, 0xFFFF))
+        return;
+    if ((button[3] & 7) != 2)
+    {
+        if (prompts)
+            prompts->prompt({kChuteAction, jc2::unbound, 0}, "Open Parachute");
+        return;
+    }
+
+    // Only S_SKYDIVE owns the vertical ACT_PULLCHORD transition. Let the native input
+    // handler open the canopy and start its animation on the same press.
+    auto* actor = const_cast<BYTE*>(owner);
+    const auto skydive = Field<unsigned>(image, kSkydive);
+    if (!skydive)
+        return;
+    Field<SetState>(image, kStateSlot)(actor + 0xF0, &Field<unsigned>(image, kSkydive));
+    if (*readState(owner, 0) != skydive)
+        return;
+    using Chute = void(__thiscall*)(void*, BYTE*, void*);
+    reinterpret_cast<Chute>(image + kParachuteInput)(controller, actor, input);
+    ResetDrop();
+    Log("Upright parachute requested from %08X. Movement after input %08X.\n", state, *readState(owner, 0));
+}
+
 struct Hook
 {
     DWORD slot;
@@ -674,6 +753,7 @@ bool Install()
         {kRaySlot, kCheckRay, reinterpret_cast<void*>(&CheckRay)},
         {kFallDamageSlot, kCheckFallDamage, reinterpret_cast<void*>(&CheckFallDamage)},
         {kCanFireHookSlot, kCanFireHook, reinterpret_cast<void*>(&ObserveGrappleAction)},
+        {kPlayerAimSlot, kPlayerAim, reinterpret_cast<void*>(&UpdatePlayerAim)},
     };
 
     static_assert(ARRAYSIZE(hooks) == HookCount);
@@ -884,6 +964,9 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
 
     jc2::QueueStartup("FallingControl::Install", [] {
+        prompts = jc2::GetControls();
+        if (!prompts)
+            Log("Asset Composition controls unavailable. Upright parachute prompts are disabled.\n");
         if (!Install())
             return false;
         hooksInstalled.store(true);

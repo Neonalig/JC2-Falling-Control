@@ -5,7 +5,7 @@
 namespace
 {
 constexpr DWORD kSetState = 0x214D30;
-BYTE owner[0x490];
+BYTE owner[0xA38];
 BYTE other[0x200];
 BYTE manager[0x3600];
 BYTE player[0x50];
@@ -119,6 +119,107 @@ void Require(bool pass, const char* message)
         std::exit(1);
     }
 }
+
+BYTE openButton[4]{}, unbound[4]{};
+unsigned hints{}, deploys{}, aimed{};
+bool openCanopy{};
+
+void __fastcall NextAim(void*, void*) { ++aimed; }
+bool __fastcall CanopyOpen(const void*, void*) { return openCanopy; }
+const BYTE* __fastcall ReadButton(void*, void*, unsigned id) { return id == 0x47 ? openButton : unbound; }
+
+bool __cdecl Prompt(jc2::Control control, const char* label)
+{
+    Require(control.action == 0x47 && !std::strcmp(label, "Open Parachute"), "bound parachute hint");
+    ++hints;
+    return true;
+}
+
+bool __fastcall DeployRay(const void* ray, void*, const void* source)
+{
+    Require(Field<const BYTE*>(source, 0x10) == owner && Field<float>(ray, 0xC) == -1 &&
+            Field<float>(ray, 0x18) == 0.9f && Field<float>(ray, 0x20) == 5.9f, "wingsuit clearance");
+    return hit;
+}
+
+void __fastcall SelectState(void* character, void*, const unsigned* state)
+{
+    Require(character == owner + 0xF0 && *state == Field<unsigned>(image, kSkydive), "select skydive");
+    currentState = *state;
+}
+
+void __fastcall Deploy(void*, void*, BYTE* character, void* input)
+{
+    Require(character == owner && input == player && currentState == Field<unsigned>(image, kSkydive),
+            "use the local skydive parachute controller");
+    ++deploys;
+}
+
+void TestUprightDeploy()
+{
+    BYTE controller[0x184]{}, controls[0x174]{}, actions[0xD0]{}, binding[8]{}, canopy[4]{}, table[0x28]{};
+    BYTE physics[0x88]{}, havok[0x14]{}, input[0x168]{}, clock[0x20]{}, hud[0x1A8]{};
+    Field<BYTE*>(controller, 0x40) = owner;
+    Field<BYTE*>(controller, 0x180) = binding;
+    Field<BYTE*>(binding, 4) = player;
+    Field<BYTE*>(owner, 0xA34) = controls;
+    Field<BYTE*>(controls, 0x170) = actions;
+    Field<BYTE*>(owner, 0x484) = actions;
+    Field<BYTE*>(actions, 0xCC) = canopy;
+    Field<BYTE*>(canopy, 0) = table;
+    Field<void*>(table, 0x24) = reinterpret_cast<void*>(&CanopyOpen);
+    Field<BYTE*>(owner, 0x230) = physics;
+    Field<BYTE*>(physics, 0x84) = havok;
+    Field<unsigned>(havok, 0x10) = 2;
+    Field<BYTE*>(image, 0xD8FFF4) = physics;
+    Field<BYTE*>(image, 0xD96074) = input;
+    Field<BYTE*>(image, 0xD8FD24) = clock;
+    Field<float>(clock, 0x18) = 0.016f;
+    Field<BYTE*>(image, 0xD8FC20) = hud;
+    Field<unsigned>(hud, 0x1A4) = 4;
+    Field<unsigned>(hud, 0x1A0) = 15;
+    Field<BYTE*>(owner, 0x48C) = context;
+    owner[0x47C] = 1;
+    Field<unsigned>(image, kSkydive) = 39;
+    currentState = Field<unsigned>(image, kUprightFall) = 41;
+    Jump(kSetState, reinterpret_cast<void*>(&SelectState));
+    Jump(kCheckRay, reinterpret_cast<void*>(&DeployRay));
+    Jump(kReadAction, reinterpret_cast<void*>(&ReadButton));
+    static const jc2::ControlsV1 api{nullptr, nullptr, nullptr, nullptr, &Prompt};
+    prompts = &api;
+    Jump(kParachuteInput, reinterpret_cast<void*>(&Deploy));
+    const auto update = Field<void(__thiscall*)(void*)>(image, kPlayerAimSlot);
+    hit = false;
+    openButton[3] = 1;
+    update(controller);
+    Require(hints == 1 && !deploys && currentState == 41, "prompt immediately without diving");
+    openButton[3] = 2;
+    update(controller);
+    update(controller);
+    Require(deploys == 1 && aimed == 3 && currentState == 39, "open on the first press exactly once");
+    currentState = Field<unsigned>(image, kJumpToFall) = 42;
+    hit = true;
+    update(controller);
+    hit = false;
+    clock[8] = 1;
+    update(controller);
+    clock[8] = 0;
+    speedBasedEntry = false;
+    update(controller);
+    speedBasedEntry = true;
+    owner[0x47C] = 0;
+    update(controller);
+    owner[0x47C] = 1;
+    openCanopy = true;
+    update(controller);
+    openCanopy = false;
+    Field<unsigned>(havok, 0x10) = 0;
+    update(controller);
+    Require(deploys == 1 && currentState == 42, "preserve clearance, pause, stock, equipment and landing guards");
+    Field<unsigned>(havok, 0x10) = 1;
+    update(controller);
+    Require(deploys == 2 && currentState == 39, "deploy from jump to fall");
+}
 }
 
 int main()
@@ -127,7 +228,8 @@ int main()
     Require(image != nullptr, "allocate synthetic image");
     DWORD old;
     for (DWORD address : {kUpdateCamera, kCheckRayFan, kCheckSeaLevel, kReadVelocity, kCheckForwardFan, kCheckRay,
-                          kReadState, kSetState, kCheckFallDamage, kUpdateParachuteCamera, kInParachute, kCanFireHook})
+                          kReadState, kSetState, kCheckFallDamage, kUpdateParachuteCamera, kInParachute, kCanFireHook,
+                          kReadAction, kParachuteInput})
         Require(VirtualProtect(image + address, 16, PAGE_EXECUTE_READWRITE, &old) != FALSE, "authorize stubs");
 
     Jump(kUpdateParachuteCamera, reinterpret_cast<void*>(&StockCamera));
@@ -151,6 +253,7 @@ int main()
     Field<BYTE*>(image, kStateSlot) = image + kSetState;
     Jump(kCanFireHook, reinterpret_cast<void*>(&NativeCanFire));
     Field<BYTE*>(image, kCanFireHookSlot) = image + kCanFireHook;
+    Field<void*>(image, kPlayerAimSlot) = reinterpret_cast<void*>(&NextAim);
     Field<BYTE*>(image, kPlayerManager) = manager;
     Field<BYTE*>(manager, 0x3570) = player;
     Field<BYTE*>(player, 0x48) = owner;
@@ -475,6 +578,7 @@ int main()
     JC2ResumeUprightFall(owner);
     Require(!forcedState, "disabled speed entry leaves Wingsuit fold native");
     speedBasedEntry = true;
+    TestUprightDeploy();
     VirtualFree(image, 0, MEM_RELEASE);
     std::puts("Falling Control hook smoke tests passed.");
 }
