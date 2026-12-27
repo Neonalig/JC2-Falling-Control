@@ -1,8 +1,8 @@
 # Install
 
-Install Asset Composition 0.11.0 or later. Open **Mods** in the main or pause menu, choose this mod and accept changes. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
+Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition). Open **Mods** in the main or pause menu, choose this mod and accept changes. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
 
-1. Exit Just Cause 2 and install Asset Composition 0.11.0 or later.
+1. Exit Just Cause 2 and install Asset Composition.
 2. Install the ZIP in Vortex or copy the ASI and AssetComposition folder beside `JustCause2.exe`. For manual installation, you can skip the `fomod` folder. Use a Win32 ASI loader that calls `InitializeASI`.
 3. Start the game.
 
@@ -28,8 +28,8 @@ Saved changes apply within a second of resuming. A change saved mid-fall waits u
 1. Walk off two ledges with different drops. Short drops should stay upright. On a long drop, check that Rico enters freefall after gaining downward speed. Repeat with a running jump, over water, and after jumping out of a vehicle in the air.
 2. During a long fall, pan through a full turn with the mouse or right stick. Look toward the horizon and the ground. Alternate dive and slow-down inputs and check for camera snaps.
 3. Cut the parachute and check for a feet-first fall followed by skydive on a long drop. Repeat near the ground and after geometry snags the canopy. Try a ladder drop and grapple out of freefall.
-4. With a Wingsuit build that supports Falling Control, brake until the wingsuit folds in midair. Check for an upright fall at low downward speed and try opening the parachute in a separate pass.
-5. With Independent Tether 2.0.21 or newer, cancel a roof grapple. Check the upright drop and landing, then repeat over a long drop.
+4. With a [Wingsuit](https://github.com/Neonalig/JC2-Wingsuit) build that supports Falling Control, brake until the wingsuit folds in midair. Check for an upright fall at low downward speed and try opening the parachute in a separate pass.
+5. With [Independent Tether](https://github.com/Neonalig/JC2-Independent-Tether), cancel a roof grapple. Check the upright drop and landing, then repeat over a long drop.
 6. For a side-by-side comparison, disable Speed-Based Entry and Freefall Camera in the Mods menu without restarting. Check that long drops and parachute cuts use stock entry and the camera recenters. Enable both again and repeat test 1.
 7. Open the pause menu during a long fall, set Entry Speed to 25 and resume. Check that the current fall finishes normally, then that the next drop needs more speed before freefall. With Diagnostic Logging on, the log reports `Applied saved settings` after landing.
 8. Enable Diagnostic Logging in the Mods menu mid-session and check that `FallingControl.log` starts recording without a restart.
